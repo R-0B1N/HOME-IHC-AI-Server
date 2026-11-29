@@ -321,6 +321,29 @@ def extract_phone_like_runs(text: str) -> list:
     return chosen
 
 
+_NOTE_PHONE_BREAK = re.compile(r"(?<=\d)(?=[\s\-.()+]*01\d)")
+
+
+def note_phone_runs(text: str) -> list:
+    """Phone-like runs for the handover note, including a 12-digit OCR misread.
+
+    Display only. Listing match and customer identity stay on
+    ``extract_phone_candidates``. A later 01x on the same sign is not joined
+    onto the previous number, and 10- and 11-digit mobiles are kept too.
+    """
+    if not text:
+        return []
+    shielded = _NOTE_PHONE_BREAK.sub(" | ", text)
+    found = []
+    seen = set()
+    for run in extract_phone_like_runs(shielded):
+        if run in seen:
+            continue
+        seen.add(run)
+        found.append(run)
+    return found
+
+
 def is_invalid_length_malaysian_01x(digits: str) -> bool:
     """A 01x string that is not a 10- or 11-digit Malaysian mobile."""
     local = "".join(ch for ch in str(digits or "") if ch.isdigit())

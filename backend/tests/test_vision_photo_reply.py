@@ -206,8 +206,10 @@ class VisionPhotoReplyTests(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(len(sent), 1)
         reply = sent[0]
-        self.assertIn("Jalan Bilut", reply)
-        self.assertIn("FOR RENT", reply)
+        self.assertIn("Thanks for the photo! I'll check this unit with our team and update you here shortly.", reply)
+        self.assertNotIn("Jalan Bilut", reply)
+        self.assertNotIn("012-3456789", reply)
+        self.assertNotIn("Hi ", reply)
         lowered = reply.lower()
         self.assertNotIn("screenshot", lowered)
         self.assertNotIn("photo, or link", lowered)

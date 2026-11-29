@@ -349,6 +349,7 @@ class LeadHandoverService:
         cw_link: str,
         inbox_id: int,
         template_phone_number_id: str,
+        customer_told_unit_check: bool = False,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
@@ -365,17 +366,25 @@ class LeadHandoverService:
         the customer reply from naming someone.
         """
         admin_list = self.get_admin_recipients(db=db)
+        if customer_told_unit_check:
+            promise_line = (
+                "The customer was told we will check this unit and update them in this chat."
+            )
+        else:
+            promise_line = "No customer contact was promised."
         note = (
             f"Admin-only handover ({reason}, score {score}). "
             "No specialist covers this location and property type. "
-            "No specialist was named. No customer contact was promised. "
+            "No specialist was named. "
+            f"{promise_line} "
             "Private alert for admins only: "
             + ", ".join(item.get("name") or "Admin" for item in admin_list)
             + "."
         )
         remark = (
             "Admin-only alert: no specialist covers this location and property type. "
-            "No specialist was named. No customer contact was promised."
+            "No specialist was named. "
+            f"{promise_line}"
         )
         if conversation_id:
             try:
@@ -448,6 +457,21 @@ class LeadHandoverService:
                     "error": "Admin alert was not accepted",
                 }
 
+        delivery_log = [
+            {
+                "recipient": phone,
+                "success": bool((detail or {}).get("status") == "sent"),
+                "message_id": (detail or {}).get("message_id") or "",
+            }
+            for phone, detail in delivery_details.items()
+        ]
+        logger.info(
+            "Admin alert delivery conv=%s routed_to=%s delivery_details=%s",
+            conversation_id,
+            dispatched_phones,
+            delivery_log,
+        )
+
         return {
             "status": reason,
             "assigned_agents": [],
@@ -458,7 +482,7 @@ class LeadHandoverService:
             "is_fallback": False,
             "is_tie": False,
             "assignment_verified": False,
-            "public_promise": False,
+            "public_promise": bool(customer_told_unit_check),
             "admin_only_handover": True,
             "admin_alert_recipients": admin_list,
             "diagnostic": note,

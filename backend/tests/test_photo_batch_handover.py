@@ -10,12 +10,28 @@ backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from app.services.agent_logic import customer_sign_reply, process_persona_state_machine
+from app.services.agent_logic import (
+    _SIGN_FOLLOWUP,
+    _SIGN_PROMISE,
+    _public_sign_reply,
+    customer_sign_reply,
+    process_persona_state_machine,
+)
 from app.services.conversation_processor import (
     ConversationQueueProcessor,
+    build_photo_handover_note,
     photo_admin_alert_skipped,
 )
+from app.services.db_services import extract_phone_candidates, note_phone_runs, resolve_sign_contact
 from app.services.handover_assignee import handover_without_specialist, image_data_urls
+from app.services.lead_handover import LeadHandoverService
+from app.services.llm import append_photo_description
+from app.services.role_contract import filter_unearned_followup, sanitize_unverified_reply
+from app.services.system_prompts import (
+    OWN_LISTING_PHONE_RULE,
+    build_system_prompt,
+    is_handover_promised,
+)
 
 BATCH = (
     "[Customer sent a photo.] [Photo shows: FOR RENT 出租 "
@@ -142,6 +158,346 @@ class RepeatHandoverTests(unittest.TestCase):
             {"content": "How much per month"},
         ]
         self.assertEqual(image_data_urls(messages), [PHOTO_URL])
+
+
+EN_BOTH = (
+    "Thanks for the photo! I'll check this unit with our team and update you here shortly. "
+    "You asked whether this unit is available and what the monthly rent is. "
+    "I will confirm both in this chat after the team checks. "
+    "I do not have a price to share yet."
+)
+MS_BOTH = (
+    "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini sebentar lagi. "
+    "Anda tanya sama ada unit ini masih ada dan berapa sewa sebulan. "
+    "Saya akan sahkan kedua-duanya di sini selepas pasukan semak. "
+    "Saya belum ada harga untuk dikongsi."
+)
+ZH_BOTH = (
+    "谢谢你发来的照片！我会先和团队核对这个单位，稍后在这里通知你。 "
+    "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。"
+)
+GLUED_EN = (
+    "Hi Nick! 😊 Thanks for the photo! You asked whether this unit is available "
+    "and what the monthly rent is. The rent is RM 1,800. Call 011-6830 44831 or 011-4981 2233."
+)
+SIGN_OCR = "FOR RENT 出租 011-6830 44831 011-6831 44831 012-4981 2233 BY: LEONG"
+
+
+def _persona(text, generate, images=None):
+    patches = [
+        patch("app.services.agent_logic.classify_turn_intent", return_value="buyer_search"),
+        patch("app.services.agent_logic.generate_conversational_response", return_value=generate),
+        patch("app.services.agent_logic.find_matching_property", return_value=None),
+        patch("app.services.agent_logic.search_properties", return_value=[]),
+        patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+        patch("app.services.db_services._postgres_reachable", return_value=False),
+    ]
+    for item in patches:
+        item.start()
+    try:
+        return process_persona_state_machine(
+            phone_number="+601200000001",
+            text=text,
+            session={},
+            conversation_history="Assistant: Hello",
+            images=["img"] if images is None else images,
+            turn_intent="buyer_search",
+            contact_name="Nick",
+        )
+    finally:
+        for item in patches:
+            item.stop()
+
+
+class CannedSignReplyTests(unittest.TestCase):
+    def test_customer_sign_reply_ignores_the_model_and_keeps_one_greeting(self):
+        cases = (
+            ("en", "Is this unit available\nHow much per month", GLUED_EN, EN_BOTH, "Thanks for the photo", "update you here shortly"),
+            (
+                "ms",
+                "Unit ini masih ada? Berapa sewa sebulan?",
+                "Hi Nick! 😊 Terima kasih atas gambarnya! Anda tanya sama ada unit ini masih ada.",
+                MS_BOTH,
+                "Terima kasih",
+                "sebentar lagi",
+            ),
+            (
+                "zh",
+                "这间还在吗？每个月租金多少？",
+                "Hi Nick! 😊 谢谢你发来的照片！你问这间还在不在，以及每个月租金多少。",
+                ZH_BOTH,
+                "谢谢",
+                "稍后",
+            ),
+        )
+        for language, own, model, expected, once, time_word in cases:
+            reply = customer_sign_reply(language, own, model)
+            self.assertEqual(reply, expected)
+            self.assertEqual(reply.count(once), 1)
+            self.assertIn(time_word, reply)
+            self.assertNotIn("soon", reply.lower())
+            self.assertNotIn("Hi Nick", reply)
+            self.assertNotRegex(reply, r"\bHi\s+\w+")
+            self.assertEqual(reply.lower().count("you asked whether this unit is available and what the monthly rent is"), 1 if language == "en" else 0)
+
+    def test_availability_only_and_rent_only_notes_stay(self):
+        available = customer_sign_reply("en", "is it available", "Hi Nick! Thanks for the photo!")
+        rent = customer_sign_reply("en", "how much per month", "Hi Nick! The price is RM 1800.")
+        self.assertIn("update you here shortly", available)
+        self.assertIn("You asked whether this unit is available. I will confirm that", available)
+        self.assertNotIn("monthly rent is", available)
+        self.assertIn("You asked about the monthly rent.", rent)
+        self.assertIn("I do not have a price to share yet.", rent)
+        self.assertNotIn("RM", rent)
+        self.assertNotIn("1800", rent)
+        self.assertNotIn("soon", available.lower())
+        self.assertNotIn("soon", rent.lower())
+
+    def test_time_words_survive_the_followup_filters(self):
+        for language, needle in (("en", "shortly"), ("ms", "sebentar lagi"), ("zh", "稍后")):
+            canned = _SIGN_FOLLOWUP[language]
+            self.assertIsNone(_SIGN_PROMISE.search(canned))
+            self.assertIn(needle, _public_sign_reply(canned, language))
+            self.assertFalse(is_handover_promised(canned))
+            self.assertEqual(sanitize_unverified_reply(canned), canned)
+            self.assertNotIn("soon", canned.lower())
+        kept = filter_unearned_followup(
+            MS_BOTH,
+            handover_happened=False,
+            photo_no_match=True,
+            language="ms",
+        )
+        self.assertEqual(kept, MS_BOTH)
+        self.assertIn("akan semak", kept)
+        self.assertIn("sebentar lagi", kept)
+
+    def test_prompt_allows_the_time_word_only_on_the_canned_line(self):
+        self.assertIn("update you here shortly", OWN_LISTING_PHONE_RULE)
+        self.assertIn("Do not promise a time in any other sentence", OWN_LISTING_PHONE_RULE)
+        self.assertIn("do not greet", OWN_LISTING_PHONE_RULE)
+        full = build_system_prompt(customer_sent_image=True)
+        compact = build_system_prompt(compact=True, customer_sent_image=True)
+        self.assertIn(OWN_LISTING_PHONE_RULE, full)
+        self.assertIn(OWN_LISTING_PHONE_RULE, compact)
+        self.assertIn("Do not promise that a specialist will call", full)
+        self.assertIn("do not say they will be in touch right away", compact)
+
+    def test_persona_drops_the_glued_greeting_price_and_sign_numbers(self):
+        en_text = (
+            "[Customer sent a photo.] [Photo shows: " + SIGN_OCR + "]\n"
+            "Is this unit available\nHow much per month"
+        )
+        en = _persona(en_text, {
+            "response": GLUED_EN,
+            "intent": "buyer",
+            "promises_handover": False,
+            "extracted_data": {},
+        })
+        reply = en["response"]
+        self.assertEqual(reply, EN_BOTH)
+        self.assertTrue(en.get("handover"))
+        self.assertTrue(en.get("promises_handover"))
+        self.assertEqual(reply.count("Thanks for the photo"), 1)
+        self.assertEqual(reply.count("You asked whether this unit is available and what the monthly rent is"), 1)
+        self.assertNotIn("Hi Nick", reply)
+        self.assertNotRegex(reply, r"\bHi\s+\w+")
+        self.assertIn("update you here shortly", reply)
+        self.assertNotIn("soon", reply.lower())
+        self.assertNotIn("RM", reply)
+        self.assertNotIn("1800", reply)
+        self.assertNotIn("1,800", reply)
+        for needle in ("6830", "6831", "44831", "4981"):
+            self.assertNotIn(needle, reply)
+
+        ms = _persona(
+            "[Customer sent a photo.] [Photo shows: FOR RENT 011-6830 44831]\nUnit ini masih ada? Berapa sewa sebulan?",
+            {
+                "response": "Hi Nick! 😊 Terima kasih atas gambarnya! Harga RM 1800.",
+                "intent": "tenant",
+                "promises_handover": False,
+                "extracted_data": {},
+            },
+        )
+        self.assertEqual(ms["response"].count("Terima kasih"), 1)
+        self.assertIn("sebentar lagi", ms["response"])
+        self.assertNotIn("Hi Nick", ms["response"])
+        self.assertNotIn("soon", ms["response"].lower())
+        self.assertNotIn("6830", ms["response"])
+        self.assertTrue(ms.get("promises_handover"))
+
+        zh = _persona(
+            "[Customer sent a photo.] [Photo shows: FOR RENT 011-6831 44831]\n这间还在吗？每个月租金多少？",
+            {
+                "response": "Hi Nick! 😊 谢谢你发来的照片！租金 RM 1800。",
+                "intent": "tenant",
+                "promises_handover": False,
+                "extracted_data": {},
+            },
+        )
+        self.assertEqual(zh["response"].count("谢谢"), 1)
+        self.assertIn("稍后", zh["response"])
+        self.assertNotIn("Hi Nick", zh["response"])
+        self.assertNotIn("soon", zh["response"].lower())
+        self.assertNotIn("6831", zh["response"])
+        self.assertNotIn("RM", zh["response"])
+        self.assertTrue(zh.get("promises_handover"))
+
+
+class PhotoHandoverNoteTests(unittest.TestCase):
+    def test_sign_text_is_ocr_only_and_phones_keep_long_runs(self):
+        processor = ConversationQueueProcessor(redis_client=MagicMock(), session_factory=lambda: MagicMock())
+        messages = [
+            {"content": "[Customer sent a photo.]", "sender": {"name": "Nick"}},
+            {"content": "Is this unit available"},
+            {"content": "How much per month"},
+            {
+                "content": "This message is unavailable.",
+                "content_attributes": {"is_unsupported": True},
+                "attachments": [{"file_type": "image", "data_url": "https://example.invalid/gone.jpg"}],
+            },
+            {"content": "This message is unavailable."},
+        ]
+        prompt, images, _doc, _contact, errors = processor.parse_multimodal_content(messages, 330)
+        self.assertEqual(images, [])
+        self.assertEqual(errors, [])
+        self.assertNotIn("unavailable", prompt.lower())
+        self.assertIn("Is this unit available", prompt)
+        self.assertIn("How much per month", prompt)
+        turn = append_photo_description(prompt, SIGN_OCR)
+        note = build_photo_handover_note(turn, messages, "no_candidate")
+        sign_part, rest = note.split("Customer text:", 1)
+        self.assertIn("011-6830 44831", sign_part)
+        self.assertIn("011-6831 44831", sign_part)
+        self.assertNotIn("Is this unit available", sign_part)
+        self.assertNotIn("How much per month", sign_part)
+        self.assertNotIn("unavailable", sign_part.lower())
+        self.assertIn("Is this unit available How much per month", rest)
+        self.assertNotIn("unavailable", rest.lower())
+        self.assertIn("011683044831", note)
+        self.assertIn("011683144831", note)
+        self.assertIn("01249812233", note)
+        with patch("app.services.db_services._postgres_reachable", return_value=False):
+            contact = resolve_sign_contact(SIGN_OCR)
+        self.assertNotIn("011683044831", contact["phones"])
+        self.assertNotIn("011683144831", contact["phones"])
+        self.assertNotIn("011683044831", extract_phone_candidates(SIGN_OCR))
+        self.assertIn("01249812233", extract_phone_candidates(SIGN_OCR))
+        runs = note_phone_runs(SIGN_OCR)
+        self.assertIn("011683044831", runs)
+        self.assertIn("011683144831", runs)
+        self.assertIn("01249812233", runs)
+
+
+class PhotoAdminAlertTests(unittest.TestCase):
+    def _empty_pool(self):
+        return [
+            patch("app.services.handover_assignee.resolve_general_pool", return_value={"users": [], "error": None}),
+            patch("app.services.handover_assignee.unassign_agent", return_value=True),
+            patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}),
+        ]
+
+    def test_photo_no_match_alert_says_we_will_update_in_chat_and_logs_delivery(self):
+        notes = []
+        templates = []
+
+        def _note(_cid, content):
+            notes.append(content)
+
+        def _template(**kwargs):
+            templates.append(kwargs)
+            return {"messages": [{"id": "wamid.photo-330"}]}
+
+        patches = self._empty_pool() + [
+            patch("app.services.lead_handover.send_private_note", side_effect=_note),
+            patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            with self.assertLogs("app.services.lead_handover", level="INFO") as logs:
+                result = handover_without_specialist(
+                    330,
+                    reason="photo_no_match",
+                    note="Caption-less sign photo needs an agent.",
+                    customer_name="Nick",
+                    intent="renter",
+                    customer_told_unit_check=True,
+                )
+        finally:
+            for item in patches:
+                item.stop()
+        promise = "The customer was told we will check this unit and update them in this chat."
+        alert_notes = [note for note in notes if "Admin-only handover" in note]
+        self.assertTrue(alert_notes)
+        self.assertIn(promise, alert_notes[0])
+        self.assertNotIn("No customer contact was promised", alert_notes[0])
+        remark = templates[0]["parameters"][6]
+        self.assertIn(promise, remark)
+        self.assertNotIn("No customer contact was promised", remark)
+        self.assertTrue(result["alert"]["public_promise"])
+        delivery = "\n".join(logs.output)
+        self.assertIn("Admin alert delivery conv=330", delivery)
+        self.assertIn("routed_to", delivery)
+        self.assertIn("wamid.photo-330", delivery)
+        self.assertIn("delivery_details", delivery)
+
+    def test_other_admin_alerts_still_say_no_contact_was_promised(self):
+        notes = []
+        templates = []
+
+        def _note(_cid, content):
+            notes.append(content)
+
+        def _template(**kwargs):
+            templates.append(kwargs)
+            return {"messages": [{"id": "wamid.other"}]}
+
+        patches = self._empty_pool() + [
+            patch("app.services.lead_handover.send_private_note", side_effect=_note),
+            patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            via_handover = handover_without_specialist(
+                331,
+                reason="undeliverable_131026",
+                note="WhatsApp did not deliver.",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        self.assertIn("No customer contact was promised", " ".join(notes))
+        self.assertNotIn("The customer was told we will check this unit", " ".join(notes))
+        self.assertIn("No customer contact was promised", templates[0]["parameters"][6])
+        self.assertFalse(via_handover["alert"]["public_promise"])
+
+        direct_notes = []
+        service = LeadHandoverService(
+            send_template_func=lambda **_kwargs: {"messages": [{"id": "wamid.direct"}]},
+            send_private_note_func=lambda _cid, content: direct_notes.append(content),
+            get_active_agents_func=lambda: [],
+        )
+        direct = service._alert_admins_no_specialist(
+            conversation_id=332,
+            reason="below_threshold",
+            score=0,
+            db=None,
+            customer_name="User",
+            customer_phone="+601200000001",
+            intent="BUYER",
+            location="Unknown",
+            property_type="Shop",
+            budget="Not Specified",
+            conversation_summary="General unmatched inquiry",
+            cw_link="",
+            inbox_id=1,
+            template_phone_number_id="",
+        )
+        self.assertIn("No customer contact was promised", direct["diagnostic"])
+        self.assertNotIn("The customer was told we will check this unit", direct["diagnostic"])
+        self.assertFalse(direct["public_promise"])
+        self.assertTrue(direct_notes)
 
 
 if __name__ == "__main__":

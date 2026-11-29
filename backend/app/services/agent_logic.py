@@ -688,9 +688,9 @@ _PHOTO_REQUEST_NOTE = re.compile(
 )
 
 _SIGN_FOLLOWUP = {
-    "zh": "谢谢你发来的照片！我先和团队核对这个单位，再在这里回复你。",
-    "ms": "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini.",
-    "en": "Thanks for the photo! Let me check this unit with our team and get back to you here.",
+    "zh": "谢谢你发来的照片！我会先和团队核对这个单位，稍后在这里通知你。",
+    "ms": "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini sebentar lagi.",
+    "en": "Thanks for the photo! I'll check this unit with our team and update you here shortly.",
 }
 
 
@@ -701,32 +701,18 @@ _SIGN_PROMISE = re.compile(
 
 
 def customer_sign_reply(language: str, own_words: str = "", model_reply: str = "") -> str:
-    """Warm public reply for an unmatched sign photo, including questions in the same batch.
+    """Canned public reply for an unmatched sign photo.
 
-    Safe sentences from the model, such as the street named on the sign, stay.
-    Phone numbers, call-backs, and the internal line wording do not.
+    The model reply is ignored. It must not add a greeting, a second thank-you,
+    a price, or a phone number painted on the sign. Questions in the same batch
+    are acknowledged with the canned note only.
     """
+    del model_reply
     base = _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
-    kept = []
-    for part in _SENTENCE_SPLIT.split((model_reply or "").strip()):
-        sentence = part.strip()
-        if not sentence or sentence == base:
-            continue
-        lowered = sentence.lower()
-        if "home ihc line" in lowered or "nombor home ihc" in lowered:
-            continue
-        if _SIGN_PROMISE.search(sentence) or _PHOTO_REQUEST_NOTE.search(sentence):
-            continue
-        if customer_media_request(sentence):
-            continue
-        if reply_contains_staff_phone(sentence) or suppressed_phone_like(sentence, default_suppression_numbers()):
-            continue
-        kept.append(sentence)
     extra = _sign_question_note(language or "en", own_words or "")
-    parts = [base, *kept]
     if extra:
-        parts.append(extra)
-    return " ".join(parts)
+        return f"{base} {extra}"
+    return base
 
 
 def _sign_question_note(language: str, own_words: str) -> str:
@@ -1936,7 +1922,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         photo_text=raw_text,
     )
     if this_turn_photo_no_match:
+        # The canned reply is the promise. Do not use the pre-rewrite LLM flag.
         response_text = customer_sign_reply(customer_lang, own_words, response_text)
+        promises_handover = True
+        handover_promised = True
 
     # Persist updated multi-intent memory and profile to Customer table
     MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)

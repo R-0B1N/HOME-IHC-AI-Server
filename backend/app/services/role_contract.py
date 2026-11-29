@@ -600,15 +600,20 @@ def filter_unearned_followup(
     """
     if handover_happened or not text or not _UNEARNED_FOLLOWUP.search(text):
         return text
+    from app.services.agent_logic import _SIGN_FOLLOWUP
+
+    # The canned unmatched-sign reply is earned by this path. Malay "akan semak"
+    # must stay even when the handover flag was not passed in.
+    stripped = text.strip()
+    if photo_no_match and any(stripped.startswith(canned) for canned in _SIGN_FOLLOWUP.values()):
+        return text
     kept = []
-    for part in _FOLLOWUP_SENTENCE.split(text.strip()):
+    for part in _FOLLOWUP_SENTENCE.split(stripped):
         if part.strip() and not _UNEARNED_FOLLOWUP.search(part):
             kept.append(part.strip())
     cleaned = " ".join(kept).strip()
     if cleaned:
         return cleaned
     if photo_no_match:
-        from app.services.agent_logic import _SIGN_FOLLOWUP
-
         return _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
     return UNVERIFIED_REPLY_FALLBACK

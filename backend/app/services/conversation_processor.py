@@ -59,6 +59,7 @@ from app.services.chatwoot import (
 from app.services.db_services import (
     get_or_create_customer,
     get_sender_role,
+    note_phone_runs,
     search_properties,
 )
 from app.services.document_parser import extract_text_from_document
@@ -71,10 +72,11 @@ from app.services.llm import (
     extract_property_search_criteria,
     extract_valuer_data,
     llm_client,
+    photo_shows_body,
     transcribe_audio,
 )
 from app.services.session_manager import SessionManager
-from app.services.system_prompts import is_handover_promised
+from app.services.system_prompts import is_handover_promised, strip_vision_artifacts
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +101,45 @@ def photo_admin_alert_skipped(alerted_at, handover_in_place, now=None) -> bool:
     if now.tzinfo is None:
         now = now.replace(tzinfo=datetime.timezone.utc)
     return (now - parsed).total_seconds() < PHOTO_ALERT_DEDUPE_SECONDS
+
+
+_UNAVAILABLE_MESSAGE = "This message is unavailable."
+
+
+def message_is_unavailable(message: Any) -> bool:
+    """WhatsApp placeholder the model and the handover note must not see."""
+    if not isinstance(message, dict):
+        return False
+    attrs = message.get("content_attributes") or {}
+    if isinstance(attrs, dict) and attrs.get("is_unsupported"):
+        return True
+    return str(message.get("content") or "").strip() == _UNAVAILABLE_MESSAGE
+
+
+def customer_text_for_note(messages) -> str:
+    """Customer words from the batch, with vision notes and placeholders removed."""
+    parts = []
+    for message in messages or []:
+        if not isinstance(message, dict) or message_is_unavailable(message):
+            continue
+        cleaned = strip_vision_artifacts(str(message.get("content") or ""))
+        if cleaned:
+            parts.append(cleaned)
+    return " ".join(parts).strip()
+
+
+def build_photo_handover_note(turn_text: str, messages, reject_reason: str) -> str:
+    """Private note: OCR only in Sign text, customer questions on their own line."""
+    ocr = photo_shows_body(turn_text or "")
+    customer = customer_text_for_note(messages)
+    phones = note_phone_runs(ocr)
+    return (
+        f"Caption-less sign photo needs an agent. reason={reject_reason}. "
+        f"Sign text: {ocr or 'none'}. "
+        f"Customer text: {customer or 'none'}. "
+        f"Phones: {', '.join(phones) if phones else 'none'}."
+    )
+
 
 TIMEOUT_SECONDS = 10
 
@@ -504,6 +545,8 @@ class ConversationQueueProcessor:
         attachment_errors: List[Dict[str, str]] = []
 
         for msg_payload in messages:
+            if message_is_unavailable(msg_payload):
+                continue
             content = msg_payload.get("content", "")
             if content:
                 combined_text.append(content)
@@ -1819,13 +1862,8 @@ class ConversationQueueProcessor:
             and not is_post_handover_concierge
             and photo_turn
         ):
-            sign_contact = session.get("sign_contact") or {}
             reject_reason = session.get("photo_reject_reason") or "no_candidate"
-            note = (
-                f"Caption-less sign photo needs an agent. reason={reject_reason}. "
-                f"Sign text: {turn_text}. "
-                f"Phones: {', '.join(sign_contact.get('phones') or []) or 'none'}."
-            )
+            note = build_photo_handover_note(turn_text, messages, reject_reason)
             handover_result = handover_without_specialist(
                 conversation_id,
                 reason="photo_no_match",
@@ -1837,6 +1875,7 @@ class ConversationQueueProcessor:
                 conversation_summary=note,
                 inbox_id=(metadata or {}).get("inbox_id") or 1,
                 skip_admin_alert=skip_photo_alert,
+                customer_told_unit_check=True,
             )
             if handover_result and (
                 handover_result.get("assignment_verified")
