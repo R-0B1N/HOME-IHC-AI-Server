@@ -96,6 +96,7 @@ def handover_without_specialist(
     assignees: Optional[List[Any]] = None,
     photo_urls: Optional[List[str]] = None,
     skip_admin_alert: bool = False,
+    customer_told_unit_check: bool = False,
 ) -> Dict[str, Any]:
     """Assign general employees, or alert admins and clear the Chatwoot assignee."""
     service = service or LeadHandoverService()
@@ -173,6 +174,7 @@ def handover_without_specialist(
             logger.warning("Could not post unassigned handover note: %s", exc)
     alert = {}
     try:
+        told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
         alert = service._alert_admins_no_specialist(
             conversation_id=conversation_id,
             reason=reason,
@@ -188,6 +190,7 @@ def handover_without_specialist(
             cw_link=cw_link,
             inbox_id=inbox_id,
             template_phone_number_id="",
+            customer_told_unit_check=told_check,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)

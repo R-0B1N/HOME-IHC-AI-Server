@@ -339,12 +339,19 @@ def _blank_criteria_value(value) -> bool:
     return value is None or str(value).strip().lower() in {"", "null", "none"}
 
 
+def photo_shows_body(prompt: str) -> str:
+    """Text inside [Photo shows: ...]. The customer's own messages are not included."""
+    notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt or "", flags=re.IGNORECASE | re.DOTALL)
+    parts = [re.sub(r"\s+", " ", note).strip() for note in notes if note and note.strip()]
+    return " ".join(parts).strip()
+
+
 def sign_and_customer_text(prompt: str) -> str:
     """Vision-note body plus the customer's own caption. History is not included."""
     prompt = prompt or ""
-    notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt, flags=re.IGNORECASE | re.DOTALL)
+    body = photo_shows_body(prompt)
     own = strip_vision_artifacts(prompt)
-    parts = [re.sub(r"\s+", " ", note).strip() for note in notes if note and note.strip()]
+    parts = [body] if body else []
     if own:
         parts.append(own)
     return " ".join(parts).strip()

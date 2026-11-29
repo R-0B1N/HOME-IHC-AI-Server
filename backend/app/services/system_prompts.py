@@ -483,10 +483,13 @@ IMAGE_TURN_NO_MEDIA_REQUEST = (
 # a customer callback instruction.
 OWN_LISTING_PHONE_RULE = (
     "Never tell the customer to call or WhatsApp a phone number printed on a sign "
-    "or in a photo, including a staff number. Never say that the sign uses a company line. "
-    "If a listing matched, use that listing. Otherwise say: "
-    "Thanks for the photo! Let me check this unit with our team and get back to you here. "
-    "Do not promise a time, a price, or that the unit is available."
+    "or in a photo, including a staff number. Never put a price or any sign phone "
+    "number in the reply. Never say that the sign uses a company line. "
+    "If a listing matched, use that listing. If it did not match, do not greet, "
+    "do not thank the customer, and do not write the public reply yourself. "
+    "The only time wording allowed is this canned unmatched-sign line, which the server sends: "
+    "Thanks for the photo! I'll check this unit with our team and update you here shortly. "
+    "Do not promise a time in any other sentence. Do not promise a price, or that the unit is available."
 )
 
 
