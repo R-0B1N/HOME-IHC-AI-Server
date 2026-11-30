@@ -26,6 +26,46 @@ from app.services.db_services import get_active_agents_and_employees
 
 logger = logging.getLogger(__name__)
 
+# Conversations that already received an admin alert during the active handover.
+# A second caller of _alert_admins_no_specialist skips while that handover stands.
+_ADMIN_ALERTS_SENT = set()
+
+
+def _admin_alert_key(conversation_id):
+    if conversation_id is None or conversation_id == "":
+        return None
+    try:
+        return int(conversation_id)
+    except (TypeError, ValueError):
+        return str(conversation_id)
+
+
+def remember_admin_alert(conversation_id) -> None:
+    key = _admin_alert_key(conversation_id)
+    if key is not None:
+        _ADMIN_ALERTS_SENT.add(key)
+
+
+def admin_alert_recorded(conversation_id) -> bool:
+    key = _admin_alert_key(conversation_id)
+    return key is not None and key in _ADMIN_ALERTS_SENT
+
+
+def clear_admin_alert_dedupe() -> None:
+    """Test helper. Production handovers are also remembered on the session."""
+    _ADMIN_ALERTS_SENT.clear()
+
+
+def admin_alert_should_suppress(
+    conversation_id,
+    handover_active: bool = False,
+    alert_already_sent: bool = False,
+) -> bool:
+    """Skip when this conversation already has an admin alert and the handover is still active."""
+    if not handover_active:
+        return False
+    return bool(alert_already_sent or admin_alert_recorded(conversation_id))
+
 CONFIGURED_LOCATIONS = [
     "Bentong", "Temerloh", "Karak", "Raub", "Kuantan",
     "Mentakab", "Pahang", "Selangor", "KL"
@@ -350,6 +390,8 @@ class LeadHandoverService:
         inbox_id: int,
         template_phone_number_id: str,
         customer_told_unit_check: bool = False,
+        handover_active: bool = False,
+        alert_already_sent: bool = False,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
@@ -365,6 +407,31 @@ class LeadHandoverService:
         or to a specialist; there is no assign-to-admin path that would keep
         the customer reply from naming someone.
         """
+        if admin_alert_should_suppress(conversation_id, handover_active, alert_already_sent):
+            remember_admin_alert(conversation_id)
+            logger.info(
+                "Admin alert suppressed conv=%s reason=handover_active",
+                conversation_id,
+            )
+            return {
+                "status": "suppressed",
+                "assigned_agents": [],
+                "winning_score": score,
+                "routed_to": [],
+                "targeted_numbers": [],
+                "delivery_details": {},
+                "is_fallback": False,
+                "is_tie": False,
+                "assignment_verified": False,
+                "public_promise": bool(customer_told_unit_check),
+                "admin_only_handover": True,
+                "admin_alert": False,
+                "alert_suppressed": True,
+                "admin_alert_recipients": [],
+                "diagnostic": "",
+                "primary_agent_name": "",
+                "primary_agent_phone": "",
+            }
         admin_list = self.get_admin_recipients(db=db)
         if customer_told_unit_check:
             promise_line = (
@@ -471,6 +538,8 @@ class LeadHandoverService:
             dispatched_phones,
             delivery_log,
         )
+        if dispatched_phones:
+            remember_admin_alert(conversation_id)
 
         return {
             "status": reason,
@@ -550,6 +619,9 @@ class LeadHandoverService:
             conversation_id_or_data = conversation_id
 
         admin_only = kwargs.get("admin_only", False)
+        customer_told_unit_check = bool(kwargs.get("customer_told_unit_check"))
+        handover_active = bool(kwargs.get("handover_active"))
+        alert_already_sent = bool(kwargs.get("alert_already_sent"))
 
         if isinstance(conversation_id_or_data, dict):
             lead_data = conversation_id_or_data
@@ -585,6 +657,11 @@ class LeadHandoverService:
             raw_inquiry_text = (
                 lead_data.get("inquiry_text") or lead_data.get("raw_text") or ""
             )
+            customer_told_unit_check = customer_told_unit_check or bool(
+                lead_data.get("customer_told_unit_check")
+            )
+            handover_active = handover_active or bool(lead_data.get("handover_active"))
+            alert_already_sent = alert_already_sent or bool(lead_data.get("alert_already_sent"))
         else:
             conversation_id = conversation_id_or_data
 
@@ -746,6 +823,9 @@ class LeadHandoverService:
                         cw_link=cw_link,
                         inbox_id=inbox_id,
                         template_phone_number_id=template_phone_number_id,
+                        customer_told_unit_check=customer_told_unit_check,
+                        handover_active=handover_active,
+                        alert_already_sent=alert_already_sent,
                     )
                 top_score = max(c["score"] for c in eligible)
                 top_candidates = [c for c in eligible if c["score"] == top_score]

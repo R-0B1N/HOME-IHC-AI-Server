@@ -693,6 +693,26 @@ _SIGN_FOLLOWUP = {
     "en": "Thanks for the photo! I'll check this unit with our team and update you here shortly.",
 }
 
+_PHOTO_ALREADY_WITH_TEAM = {
+    "zh": "照片已经在团队这里了。",
+    "ms": "Gambar itu sudah bersama pasukan kami.",
+    "en": "The photo is already with the team.",
+}
+
+_LEADING_GREETING = re.compile(
+    r"^(?:hi|hello|hey|hai|halo|您好|你好)\b(?:\s+\w+){0,3}\s*[!！,，.。:：😊🙂]*\s*",
+    re.IGNORECASE,
+)
+_THANKS_SENTENCE = re.compile(
+    r"\bthanks\b|thank you|terima kasih|谢谢",
+    re.IGNORECASE,
+)
+_SEPARATE_SEARCH = re.compile(
+    r"\bland\b|\btanah\b|\bhouse\b|\brumah\b|for sale|dijual|出售|bentong|"
+    r"\bany\b|\blooking\b|农业|地皮|农地",
+    re.IGNORECASE,
+)
+
 
 _SIGN_PROMISE = re.compile(
     r"follow up|get back to you|check and get back|跟进",
@@ -700,19 +720,138 @@ _SIGN_PROMISE = re.compile(
 )
 
 
-def customer_sign_reply(language: str, own_words: str = "", model_reply: str = "") -> str:
+def photo_handover_is_active(session: dict) -> bool:
+    """True while an unmatched-sign handover is still the live state of this chat."""
+    if not isinstance(session, dict):
+        return False
+    if session.get("photo_no_match") or session.get("photo_handover_in_place"):
+        return True
+    if session.get("handover_requested") == "photo_no_match":
+        return True
+    if session.get("customer_told_unit_check") and (
+        session.get("photo_agent_alerted_at") or session.get("admin_alert_sent_at")
+    ):
+        return True
+    return False
+
+
+def _turn_has_photo(text: str, images) -> bool:
+    lowered = (text or "").lower()
+    if images:
+        return True
+    return "[customer sent a photo.]" in lowered or "[photo shows:" in lowered
+
+
+def separate_customer_question(own_words: str) -> bool:
+    """A question in the same burst that is not only 'is this unit available / how much'."""
+    text = re.sub(
+        r"^(?:hi|hello|hey|hai|halo)[,!.\s]+",
+        "",
+        (own_words or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if not text:
+        return False
+    if _sign_question_note("en", text) and not _SEPARATE_SEARCH.search(text):
+        return False
+    if "?" in text or "？" in text:
+        return True
+    return bool(_SEPARATE_SEARCH.search(text))
+
+
+def constrain_listing_addon(text: str) -> str:
+    """Keep the land/listing answer. Drop a greeting, a second thank-you, and a photo request."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    parts = _SENTENCE_SPLIT.split(raw)
+    if len(parts) <= 1:
+        parts = re.split(r"(?<=[.!?？！])\s*", raw)
+    kept = []
+    for part in parts:
+        piece = part.strip()
+        if not piece:
+            continue
+        if customer_media_request(piece):
+            continue
+        if _THANKS_SENTENCE.search(piece) and not _SEPARATE_SEARCH.search(piece):
+            continue
+        piece = _LEADING_GREETING.sub("", piece).strip()
+        piece = re.sub(r"^[😊🙂👋,\s]+", "", piece).strip()
+        if not piece:
+            continue
+        kept.append(piece)
+    return " ".join(kept).strip()
+
+
+def photo_handover_followup_reply(language: str, own_words: str = "") -> str:
+    """Text after a photo handover: the photo is already with the team, then the canned ask."""
+    language = language or "en"
+    ack = _PHOTO_ALREADY_WITH_TEAM.get(language, _PHOTO_ALREADY_WITH_TEAM["en"])
+    note = _sign_question_note(language, own_words or "")
+    if note:
+        return f"{ack} {note}"
+    return ack
+
+
+def customer_sign_reply(
+    language: str,
+    own_words: str = "",
+    model_reply: str = "",
+    listing_reply: str = "",
+) -> str:
     """Canned public reply for an unmatched sign photo.
 
     The model reply is ignored. It must not add a greeting, a second thank-you,
-    a price, or a phone number painted on the sign. Questions in the same batch
-    are acknowledged with the canned note only.
+    a price, or a phone number painted on the sign. Availability and rent use
+    the canned note. A separate question, such as land for sale, keeps the
+    normal listing answer on the same line as the photo acknowledgement.
     """
     del model_reply
     base = _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
     extra = _sign_question_note(language or "en", own_words or "")
-    if extra:
-        return f"{base} {extra}"
-    return base
+    photo = f"{base} {extra}".strip() if extra else base
+    if listing_reply and separate_customer_question(own_words):
+        addon = constrain_listing_addon(listing_reply)
+        if addon:
+            return f"{photo} {addon}".strip()
+    return photo
+
+
+def listing_reply_for_customer_words(
+    own_words: str,
+    *,
+    session: dict,
+    conversation_history: str,
+    customer_name: str,
+    language: str,
+    collected_data: dict,
+) -> str:
+    """Run the regular land/listing search and reply on the customer's own words."""
+    memory = MultiIntentMemoryTracker.update_session_memory(
+        session, own_words, conversation_history or ""
+    )
+    criteria = dict(memory.get("primary_criteria") or {})
+    properties = []
+    if any(value for value in criteria.values() if value and str(value).lower() not in {"none", "null", ""}):
+        try:
+            properties = search_properties(criteria, limit=5) or []
+        except Exception:
+            logger.warning("Listing search failed for a photo-batch question", exc_info=True)
+            properties = []
+    analysis = generate_conversational_response(
+        text=own_words,
+        cached_property=None,
+        available_properties=properties,
+        hybrid_properties=[],
+        memory_context=memory,
+        conversation_history=conversation_history or "",
+        collected_data=dict(collected_data or {}),
+        customer_name=customer_name,
+        customer_language=language or "en",
+        images=[],
+    )
+    return ((analysis or {}).get("response") or "").strip()
 
 
 def _sign_question_note(language: str, own_words: str) -> str:
@@ -1218,6 +1357,23 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             "assignee_phone": IRENE_MAIN_PHONE,
             "images_to_send": [],
             "updated_session": session
+        }
+
+    # Text after an unmatched-sign handover stays on that handover. No new alert,
+    # no request for the photo that is already with the team, no free LLM reply.
+    if photo_handover_is_active(session) and not _turn_has_photo(actual_text, images):
+        follow_reply = photo_handover_followup_reply(customer_lang, own_words)
+        session["customer_told_unit_check"] = True
+        session["photo_followup"] = True
+        MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
+        return {
+            "response": follow_reply,
+            "handover": False,
+            "handover_reason": None,
+            "promises_handover": False,
+            "photo_followup": True,
+            "images_to_send": [],
+            "updated_session": session,
         }
 
     # 2. Dynamic Semantic Turn Classification & Step 1 / 2 Category Selection Detection BEFORE Property Matching
@@ -1923,7 +2079,21 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     )
     if this_turn_photo_no_match:
         # The canned reply is the promise. Do not use the pre-rewrite LLM flag.
-        response_text = customer_sign_reply(customer_lang, own_words, response_text)
+        # A separate question in the same burst still gets the normal listing answer.
+        session["customer_told_unit_check"] = True
+        listing_reply = ""
+        if separate_customer_question(own_words):
+            listing_reply = listing_reply_for_customer_words(
+                own_words,
+                session=session,
+                conversation_history=conversation_history,
+                customer_name=current_user_name,
+                language=customer_lang,
+                collected_data=collected_data,
+            )
+        response_text = customer_sign_reply(
+            customer_lang, own_words, response_text, listing_reply=listing_reply
+        )
         promises_handover = True
         handover_promised = True
 
