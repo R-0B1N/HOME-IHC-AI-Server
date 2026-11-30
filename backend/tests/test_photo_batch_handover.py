@@ -24,7 +24,7 @@ from app.services.conversation_processor import (
 )
 from app.services.db_services import extract_phone_candidates, note_phone_runs, resolve_sign_contact
 from app.services.handover_assignee import handover_without_specialist, image_data_urls
-from app.services.lead_handover import LeadHandoverService
+from app.services.lead_handover import LeadHandoverService, clear_admin_alert_dedupe
 from app.services.llm import append_photo_description
 from app.services.role_contract import filter_unearned_followup, sanitize_unverified_reply
 from app.services.system_prompts import (
@@ -386,6 +386,7 @@ class PhotoHandoverNoteTests(unittest.TestCase):
         self.assertIn("011683044831", runs)
         self.assertIn("011683144831", runs)
         self.assertIn("01249812233", runs)
+        self.assertNotIn("..", note)
 
 
 class PhotoAdminAlertTests(unittest.TestCase):
@@ -498,6 +499,359 @@ class PhotoAdminAlertTests(unittest.TestCase):
         self.assertNotIn("The customer was told we will check this unit", direct["diagnostic"])
         self.assertFalse(direct["public_promise"])
         self.assertTrue(direct_notes)
+
+
+def _no_db():
+    raise RuntimeError("no live roster in this test")
+
+
+def _active_photo_session(language="en"):
+    return {
+        "photo_no_match": True,
+        "handover_requested": "photo_no_match",
+        "photo_handover_in_place": True,
+        "photo_agent_alerted_at": "2026-11-30T14:00:00+00:00",
+        "customer_told_unit_check": True,
+        "language": language,
+        "collected_data": {"name": "Nick"},
+    }
+
+
+class PhotoFollowupDuringHandoverTests(unittest.TestCase):
+    def _followup(self, text, language):
+        generate = MagicMock(return_value={"response": "Hello Nick! Please send a photo.", "intent": "buyer", "extracted_data": {}})
+        patches = [
+            patch("app.services.agent_logic.generate_conversational_response", generate),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", return_value=[]),
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.db_services._postgres_reachable", return_value=False),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            result = process_persona_state_machine(
+                phone_number="+601200000330",
+                text=text,
+                session=_active_photo_session(language),
+                conversation_history="Assistant: Thanks for the photo!",
+                contact_name="Nick",
+                turn_intent="buyer_search",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        self.assertEqual(generate.call_count, 0)
+        return result
+
+    def test_followup_uses_canned_copy_and_does_not_ask_for_another_photo(self):
+        cases = (
+            (
+                "en",
+                "Is this unit still available? How much per month?",
+                "The photo is already with the team.",
+                "You asked whether this unit is available and what the monthly rent is. "
+                "I will confirm both in this chat after the team checks. "
+                "I do not have a price to share yet.",
+            ),
+            (
+                "ms",
+                "Unit ini masih ada? Berapa sewa sebulan?",
+                "Gambar itu sudah bersama pasukan kami.",
+                "Anda tanya sama ada unit ini masih ada dan berapa sewa sebulan. "
+                "Saya akan sahkan kedua-duanya di sini selepas pasukan semak. "
+                "Saya belum ada harga untuk dikongsi.",
+            ),
+            (
+                "zh",
+                "这间还在吗？每个月租金多少？",
+                "照片已经在团队这里了。",
+                "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。",
+            ),
+        )
+        for language, text, ack, note in cases:
+            result = self._followup(text, language)
+            reply = result["response"]
+            self.assertFalse(result.get("handover"), language)
+            self.assertIsNone(result.get("handover_reason"))
+            self.assertTrue(result.get("photo_followup"), language)
+            self.assertFalse(result.get("promises_handover"), language)
+            self.assertIn(ack, reply)
+            self.assertIn(note, reply)
+            self.assertNotIn("Nick", reply)
+            self.assertNotIn("Hello", reply)
+            self.assertNotIn("Hi ", reply)
+            self.assertNotIn("screenshot", reply.lower())
+            self.assertNotIn("shop", reply.lower())
+            self.assertNotIn("link", reply.lower())
+            self.assertNotIn("RM", reply)
+            self.assertEqual(reply.count(ack), 1)
+
+    def test_execute_does_not_open_another_handover(self):
+        session = _active_photo_session()
+        processor = ConversationQueueProcessor(redis_client=MagicMock(), session_factory=lambda: MagicMock())
+
+        class _Lock:
+            def __enter__(self):
+                return None
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("app.services.conversation_processor.SessionManager.lock_session", return_value=_Lock()), \
+             patch("app.services.conversation_processor.SessionManager.get_session", return_value=session), \
+             patch("app.services.conversation_processor.SessionManager.save_session"), \
+             patch("app.services.agent_logic.generate_conversational_response") as generate, \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"), \
+             patch("app.services.agent_logic.find_matching_property", return_value=None), \
+             patch("app.services.agent_logic.search_properties", return_value=[]):
+            _agent, _session, _intent, response, handover_initiated, _temp, _images = (
+                processor.execute_persona_state_machine(
+                    phone_number="+601200000330",
+                    contact_name="Nick",
+                    role="customer",
+                    final_prompt_text="Is this unit still available? How much per month?",
+                    conversation_history="Assistant: Thanks for the photo!",
+                    latest_doc_struct=None,
+                    turn_intent="buyer_search",
+                    combined_images=[],
+                    db_context={"role": "customer", "data": {}},
+                    is_seller_intent=False,
+                    reset_cutoff_ts=0.0,
+                )
+            )
+        self.assertFalse(handover_initiated)
+        self.assertIn("The photo is already with the team.", response)
+        self.assertIn("I do not have a price to share yet.", response)
+        self.assertEqual(generate.call_count, 0)
+
+
+class AdminAlertDedupeTests(unittest.TestCase):
+    def setUp(self):
+        clear_admin_alert_dedupe()
+
+    def _service(self):
+        self.templates = []
+        self.notes = []
+
+        def _template(**kwargs):
+            self.templates.append(kwargs)
+            return {"messages": [{"id": "wamid.dedupe"}]}
+
+        return LeadHandoverService(
+            get_active_agents_func=lambda: [],
+            send_template_func=_template,
+            send_contact_func=MagicMock(),
+            send_private_note_func=lambda _cid, content: self.notes.append(content),
+            apply_label_func=MagicMock(),
+            set_priority_func=MagicMock(),
+            update_status_func=MagicMock(),
+            get_or_create_contact_func=MagicMock(return_value=1),
+            create_conversation_func=MagicMock(return_value=2),
+            session_factory=_no_db,
+            default_fallback_admins=["+601165144931"],
+        )
+
+    def _alert(self, service, conversation_id, **kwargs):
+        return service._alert_admins_no_specialist(
+            conversation_id=conversation_id,
+            reason="below_threshold",
+            score=0,
+            db=None,
+            customer_name="Nick",
+            customer_phone="+601200000330",
+            intent="BUYER",
+            location="Bentong",
+            property_type="Land",
+            budget="Not Specified",
+            conversation_summary="follow up",
+            cw_link="",
+            inbox_id=1,
+            template_phone_number_id="",
+            **kwargs,
+        )
+
+    def test_second_alert_during_active_handover_is_suppressed(self):
+        service = self._service()
+        with self.assertLogs("app.services.lead_handover", level="INFO") as logs:
+            first = self._alert(service, 881, handover_active=True, alert_already_sent=False)
+            second = self._alert(service, 881, handover_active=True)
+        self.assertEqual(first["status"], "below_threshold")
+        self.assertFalse(first.get("alert_suppressed"))
+        self.assertEqual(len(self.templates), 1)
+        self.assertTrue(second.get("alert_suppressed"))
+        self.assertEqual(second["routed_to"], [])
+        self.assertEqual(len(self.templates), 1)
+        blob = "\n".join(logs.output)
+        self.assertIn("Admin alert delivery conv=881", blob)
+        self.assertIn("Admin alert suppressed conv=881 reason=handover_active", blob)
+        self.assertEqual(blob.count("Admin alert delivery conv=881"), 1)
+
+    def test_session_flag_suppresses_without_a_prior_send_in_this_process(self):
+        service = self._service()
+        with self.assertLogs("app.services.lead_handover", level="INFO") as logs:
+            skipped = self._alert(
+                service, 882, handover_active=True, alert_already_sent=True
+            )
+        self.assertTrue(skipped.get("alert_suppressed"))
+        self.assertEqual(self.templates, [])
+        self.assertIn(
+            "Admin alert suppressed conv=882 reason=handover_active",
+            "\n".join(logs.output),
+        )
+        self.assertNotIn("Admin alert delivery conv=882", "\n".join(logs.output))
+
+    def test_below_threshold_after_a_promise_does_not_say_no_contact_was_promised(self):
+        service = self._service()
+        result = service.dispatch(
+            conversation_id=884,
+            customer_name="Nick",
+            customer_phone="+601200000330",
+            intent="buyer",
+            location="Bentong",
+            property_type="Land",
+            budget="Not Specified",
+            conversation_summary="Photo handover was armed earlier",
+            raw_inquiry_text="Is this unit still available?",
+            customer_told_unit_check=True,
+            handover_active=True,
+            alert_already_sent=False,
+        )
+        promise = "The customer was told we will check this unit and update them in this chat."
+        self.assertEqual(result["status"], "below_threshold")
+        self.assertFalse(result.get("alert_suppressed"))
+        self.assertTrue(result["public_promise"])
+        self.assertIn(promise, result["diagnostic"])
+        self.assertNotIn("No customer contact was promised", result["diagnostic"])
+        self.assertTrue(self.templates)
+        self.assertIn(promise, self.templates[0]["parameters"][6])
+        self.assertNotIn("No customer contact was promised", self.templates[0]["parameters"][6])
+
+        plain = self._service()
+        unchanged = plain.dispatch(
+            conversation_id=885,
+            customer_name="Nick",
+            customer_phone="+601200000330",
+            intent="buyer",
+            location="Bentong",
+            property_type="Shop",
+            budget="Not Specified",
+            conversation_summary="Ordinary unmatched inquiry",
+            raw_inquiry_text="looking at a shop",
+        )
+        self.assertIn("No customer contact was promised", unchanged["diagnostic"])
+        self.assertNotIn(promise, unchanged["diagnostic"])
+
+
+class PhotoPlusSeparateQuestionTests(unittest.TestCase):
+    def test_land_question_keeps_the_listing_reply_on_the_photo_line(self):
+        searches = []
+        generated = []
+
+        def _search(criteria, limit=5):
+            searches.append(dict(criteria or {}))
+            return [{
+                "id": "land-1",
+                "title": "Bentong Agricultural Land",
+                "city": "Bentong",
+                "status": "For Sale",
+            }]
+
+        def _generate(text="", available_properties=None, **kwargs):
+            generated.append(text or "")
+            if "any land for sale" in (text or "").lower() and "[photo shows:" not in (text or "").lower():
+                self.assertTrue(available_properties)
+                return {
+                    "response": (
+                        "Hello Nick! 😊 Thanks for your message. "
+                        "We have agricultural land for sale in Bentong."
+                    ),
+                    "intent": "buyer",
+                    "extracted_data": {},
+                    "promises_handover": False,
+                }
+            return {
+                "response": "Hello Nick! 😊 Please share a screenshot of the shop.",
+                "intent": "buyer",
+                "extracted_data": {},
+                "promises_handover": False,
+            }
+
+        text = (
+            "Hi, any land for sale in Bentong?\n"
+            "[Customer sent a photo.] [Photo shows: FOR RENT 011-651 44981 011-651 44931 CY / LEONG]"
+        )
+        patches = [
+            patch("app.services.agent_logic.classify_turn_intent", return_value="buyer_search"),
+            patch("app.services.agent_logic.generate_conversational_response", side_effect=_generate),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", side_effect=_search),
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.db_services._postgres_reachable", return_value=False),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            result = process_persona_state_machine(
+                phone_number="+601200000330",
+                text=text,
+                session={},
+                conversation_history="Assistant: Hello",
+                images=["sign-a", "sign-b"],
+                turn_intent="buyer_search",
+                contact_name="Nick",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        reply = result["response"]
+        self.assertEqual(result.get("handover_reason"), "photo_no_match")
+        self.assertIn("Thanks for the photo", reply)
+        self.assertEqual(reply.lower().count("thanks for the photo"), 1)
+        self.assertIn("We have agricultural land for sale in Bentong.", reply)
+        self.assertNotIn("Hello Nick", reply)
+        self.assertNotIn("Nick", reply)
+        self.assertNotIn("screenshot", reply.lower())
+        self.assertNotIn("shop", reply.lower())
+        self.assertNotIn("44931", reply)
+        self.assertTrue(any(
+            "any land for sale in bentong" in item.lower() and "[photo shows:" not in item.lower()
+            for item in generated
+        ))
+        self.assertTrue(any(
+            str(item.get("location") or "").lower() == "bentong"
+            and "land" in str(item.get("property_type") or "").lower()
+            for item in searches
+        ))
+
+    def test_two_photos_are_labelled_and_the_note_has_no_double_period(self):
+        processor = ConversationQueueProcessor(redis_client=MagicMock(), session_factory=lambda: MagicMock())
+        messages = [
+            {"content": "Hi, any land for sale in Bentong?"},
+            {"attachments": [{"file_type": "image", "data_url": "https://example.invalid/sign-1.jpg"}]},
+            {"attachments": [{"file_type": "image", "data_url": "https://example.invalid/sign-2.jpg"}]},
+        ]
+        with patch(
+            "app.services.conversation_processor.describe_customer_photos",
+            side_effect=["FOR RENT 01165144981 CY / LEONG.", "FOR RENT 01165144931 LEONG."],
+        ):
+            turn = processor.text_with_customer_photo(
+                "Hi, any land for sale in Bentong?",
+                ["img-a", "img-b"],
+                None,
+            )
+        self.assertEqual(turn.lower().count("[photo shows:"), 2)
+        note = build_photo_handover_note(turn, messages, "agent_phone_only")
+        self.assertIn("Sign 1:", note)
+        self.assertIn("Sign 2:", note)
+        self.assertNotIn("Sign text:", note)
+        sign_1, sign_2 = note.split("Sign 2:", 1)
+        self.assertIn("01165144981", sign_1)
+        self.assertNotIn("01165144931", sign_1)
+        self.assertIn("01165144931", sign_2)
+        self.assertIn("Hi, any land for sale in Bentong?", note)
+        self.assertNotIn("..", note)
+        self.assertIn("reason=agent_phone_only.", note)
 
 
 if __name__ == "__main__":

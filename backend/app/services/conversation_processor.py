@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,12 +67,13 @@ from app.services.document_parser import extract_text_from_document
 from app.services.lead_handover import dispatch_hot_lead_handover
 from app.services.llm import (
     LLM_MODEL_NAME,
-    append_photo_description,
+    append_photo_descriptions,
     classify_turn_intent,
     describe_customer_photos,
     extract_property_search_criteria,
     extract_valuer_data,
     llm_client,
+    photo_show_segments,
     photo_shows_body,
     transcribe_audio,
 )
@@ -128,16 +130,39 @@ def customer_text_for_note(messages) -> str:
     return " ".join(parts).strip()
 
 
+def _note_clause(value: str) -> str:
+    """One trailing period. A value that already ends a sentence is left as it is."""
+    text = re.sub(r"\s+", " ", (value or "").strip()) or "none"
+    text = re.sub(r"\.{2,}", ".", text)
+    if text[-1] in ".!?":
+        return text
+    return text + "."
+
+
 def build_photo_handover_note(turn_text: str, messages, reject_reason: str) -> str:
-    """Private note: OCR only in Sign text, customer questions on their own line."""
-    ocr = photo_shows_body(turn_text or "")
+    """Private note: OCR only in Sign text, customer questions on their own line.
+
+    Two or more photos are labelled Sign 1 / Sign 2 instead of one merged line.
+    """
+    segments = photo_show_segments(turn_text or "")
+    if not segments:
+        body = photo_shows_body(turn_text or "")
+        if body:
+            segments = [body]
+    if len(segments) > 1:
+        sign = " ".join(
+            f"Sign {index}: {_note_clause(segment)}"
+            for index, segment in enumerate(segments, 1)
+        )
+    else:
+        sign = f"Sign text: {_note_clause(segments[0] if segments else '')}"
     customer = customer_text_for_note(messages)
-    phones = note_phone_runs(ocr)
+    phones = note_phone_runs(" ".join(segments))
     return (
         f"Caption-less sign photo needs an agent. reason={reject_reason}. "
-        f"Sign text: {ocr or 'none'}. "
-        f"Customer text: {customer or 'none'}. "
-        f"Phones: {', '.join(phones) if phones else 'none'}."
+        f"{sign} "
+        f"Customer text: {_note_clause(customer)} "
+        f"Phones: {_note_clause(', '.join(phones) if phones else '')}"
     )
 
 
@@ -692,13 +717,15 @@ class ConversationQueueProcessor:
         """
         if not combined_images or is_title_document(latest_doc_struct):
             return final_prompt_text
-        description = ""
-        try:
-            description = describe_customer_photos(combined_images)
-        except Exception as exc:
-            logger.warning("Photo vision transcription failed: %s", exc)
-            description = ""
-        return append_photo_description(final_prompt_text, description)
+        # One read per image so the handover note can label Sign 1 / Sign 2.
+        descriptions = []
+        for image in list(combined_images)[:2]:
+            try:
+                descriptions.append(describe_customer_photos([image]) or "")
+            except Exception as exc:
+                logger.warning("Photo vision transcription failed: %s", exc)
+                descriptions.append("")
+        return append_photo_descriptions(final_prompt_text, descriptions)
 
     def _send_photo_download_fallback(self, conversation_id: int) -> Dict[str, Any]:
         """
@@ -1126,8 +1153,14 @@ class ConversationQueueProcessor:
                     session["assigned_agent_phone"] = c_meta.get("assigned_agent_phone")
                 if c_meta.get("photo_agent_alerted_at"):
                     session["photo_agent_alerted_at"] = c_meta.get("photo_agent_alerted_at")
+                if c_meta.get("admin_alert_sent_at"):
+                    session["admin_alert_sent_at"] = c_meta.get("admin_alert_sent_at")
                 if c_meta.get("photo_handover_in_place"):
                     session["photo_handover_in_place"] = True
+                if c_meta.get("photo_no_match"):
+                    session["photo_no_match"] = True
+                if c_meta.get("customer_told_unit_check"):
+                    session["customer_told_unit_check"] = True
                 if c_meta.get("outbound_blocked") or c_meta.get("nurture_stopped"):
                     session["outbound_blocked"] = True
 
@@ -1258,7 +1291,12 @@ class ConversationQueueProcessor:
                 reason = agent_result.get("handover_reason")
                 contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
                 out_of_scope = str(intent).strip().lower() in {"out_of_scope", "out_of_context"}
-                photo_no_match = reason == "photo_no_match" or bool(session.get("photo_no_match"))
+                # A text follow-up while the photo handover is already active must
+                # not open another lead. The photo state itself stays on the session.
+                photo_followup = bool(agent_result.get("photo_followup"))
+                photo_no_match = (not photo_followup) and (
+                    reason == "photo_no_match" or bool(session.get("photo_no_match"))
+                )
                 legitimate = photo_no_match or out_of_scope or user_wants_immediate_human or user_books_inspection or (
                     reason == "explicit_human" and user_wants_immediate_human
                 ) or (
@@ -1507,6 +1545,15 @@ class ConversationQueueProcessor:
         ):
             intent = "OUT_OF_SCOPE"
 
+        told_unit_check = bool(
+            session.get("customer_told_unit_check")
+            or session.get("photo_no_match")
+            or session.get("photo_handover_in_place")
+            or session.get("handover_requested") == "photo_no_match"
+        )
+        alert_already_sent = bool(
+            session.get("photo_agent_alerted_at") or session.get("admin_alert_sent_at")
+        )
         try:
             handover_result = dispatch_hot_lead_handover(
                 conversation_id=conversation_id,
@@ -1520,6 +1567,9 @@ class ConversationQueueProcessor:
                 cw_link=cw_link,
                 inbox_id=inbox_id,
                 raw_inquiry_text=final_prompt_text,
+                customer_told_unit_check=told_unit_check,
+                handover_active=bool(told_unit_check or alert_already_sent),
+                alert_already_sent=alert_already_sent,
             )
             logger.info(f"Dynamic handover completed: {handover_result}")
             return handover_result
@@ -1631,6 +1681,7 @@ class ConversationQueueProcessor:
         assignment_verified: bool = False,
         keep_photo_handover_labels: bool = False,
         photo_handover_in_place: bool = False,
+        admin_alert_sent_at: Optional[str] = None,
     ) -> None:
         """
         Persists customer lead temperature, handover_completed/bypass_ai state, assigned agent, and applies conversation priority/labels.
@@ -1654,6 +1705,12 @@ class ConversationQueueProcessor:
                             or datetime.datetime.now(datetime.timezone.utc).isoformat()
                         )
                         meta["photo_handover_labels"] = True
+                        meta["photo_no_match"] = True
+                        meta["customer_told_unit_check"] = True
+                    if admin_alert_sent_at:
+                        meta["admin_alert_sent_at"] = (
+                            meta.get("admin_alert_sent_at") or admin_alert_sent_at
+                        )
                     if photo_handover_in_place:
                         meta["photo_handover_in_place"] = True
                     if assigned_agent:
@@ -1843,7 +1900,18 @@ class ConversationQueueProcessor:
         # 9. Dynamic Hot Lead Handover
         handover_result = None
         photo_turn = agent_result.get("handover_reason") == "photo_no_match"
+        photo_followup = bool(agent_result.get("photo_followup"))
         photo_no_match = photo_turn or bool(session.get("photo_no_match"))
+        alert_already_sent = bool(
+            session.get("photo_agent_alerted_at") or session.get("admin_alert_sent_at")
+        )
+        handover_already_active = bool(
+            alert_already_sent
+            or session.get("photo_handover_in_place")
+            or session.get("photo_no_match")
+            or session.get("handover_requested") == "photo_no_match"
+            or session.get("customer_told_unit_check")
+        )
         skip_photo_alert = photo_admin_alert_skipped(
             session.get("photo_agent_alerted_at"),
             bool(session.get("photo_handover_in_place")),
@@ -1876,6 +1944,8 @@ class ConversationQueueProcessor:
                 inbox_id=(metadata or {}).get("inbox_id") or 1,
                 skip_admin_alert=skip_photo_alert,
                 customer_told_unit_check=True,
+                handover_active=handover_already_active,
+                alert_already_sent=alert_already_sent,
             )
             if handover_result and (
                 handover_result.get("assignment_verified")
@@ -1887,12 +1957,22 @@ class ConversationQueueProcessor:
                 session.get("photo_agent_alerted_at")
                 or datetime.datetime.now(datetime.timezone.utc).isoformat()
             )
+            session["admin_alert_sent_at"] = (
+                session.get("admin_alert_sent_at") or session.get("photo_agent_alerted_at")
+            )
             session["photo_agent_alerted"] = True
+            session["customer_told_unit_check"] = True
             try:
                 SessionManager.save_session(phone_number, session)
             except Exception:
                 pass
-        elif role not in ["admin", "employee", "agent"] and handover_initiated and not is_post_handover_concierge and not photo_turn:
+        elif (
+            role not in ["admin", "employee", "agent"]
+            and handover_initiated
+            and not is_post_handover_concierge
+            and not photo_turn
+            and not photo_followup
+        ):
             handover_result = self.route_hot_lead(
                 conversation_id=conversation_id,
                 contact_name=contact_name,
@@ -1975,6 +2055,7 @@ class ConversationQueueProcessor:
                 or session.get("photo_agent_alerted_at")
             ),
             photo_handover_in_place=bool(session.get("photo_handover_in_place")),
+            admin_alert_sent_at=session.get("admin_alert_sent_at"),
         )
 
         return {

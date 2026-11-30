@@ -120,24 +120,36 @@ def describe_customer_photos(images) -> str:
         return ""
 
 
-def append_photo_description(text: str, description: str) -> str:
-    """Append a [Photo shows: ...] note for classifiers, search, and the reply text."""
+def _photo_show_note(description: str) -> str:
     description = re.sub(r"\s+", " ", (description or "").strip())
     if not description:
-        return text or ""
+        return ""
     if description[-1] not in ".!?":
         description += "."
-    note = (
+    return (
         "[Photo shows: "
         f"{description} "
         "The customer is asking about this advertisement, not offering their own property.]"
     )
+
+
+def append_photo_description(text: str, description: str) -> str:
+    """Append a [Photo shows: ...] note for classifiers, search, and the reply text."""
+    return append_photo_descriptions(text, [description])
+
+
+def append_photo_descriptions(text: str, descriptions) -> str:
+    """One [Photo shows:] note per image, in order. Empty reads are skipped."""
     base = (text or "").strip()
     if "[Photo shows:" in base:
         return base
+    notes = [note for note in (_photo_show_note(item) for item in (descriptions or [])) if note]
+    if not notes:
+        return base
+    block = "\n".join(notes)
     if not base:
-        return note
-    return f"{base}\n{note}"
+        return block
+    return f"{base}\n{block}"
 
 def transcribe_audio(audio_url: str) -> str:
     """
@@ -339,8 +351,29 @@ def _blank_criteria_value(value) -> bool:
     return value is None or str(value).strip().lower() in {"", "null", "none"}
 
 
+_PHOTO_FRAMING = re.compile(
+    r"\s*The customer is asking about this advertisement, not offering their own property\.?\s*",
+    re.IGNORECASE,
+)
+
+
+def photo_show_segments(prompt: str) -> list:
+    """OCR inside each [Photo shows:] note, without the framing sentence."""
+    notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt or "", flags=re.IGNORECASE | re.DOTALL)
+    segments = []
+    for note in notes:
+        body = _PHOTO_FRAMING.sub(" ", note or "")
+        body = re.sub(r"\s+", " ", body).strip(" .;")
+        if body:
+            segments.append(body)
+    return segments
+
+
 def photo_shows_body(prompt: str) -> str:
     """Text inside [Photo shows: ...]. The customer's own messages are not included."""
+    segments = photo_show_segments(prompt)
+    if segments:
+        return " ".join(segments).strip()
     notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt or "", flags=re.IGNORECASE | re.DOTALL)
     parts = [re.sub(r"\s+", " ", note).strip() for note in notes if note and note.strip()]
     return " ".join(parts).strip()

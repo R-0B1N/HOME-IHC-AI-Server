@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from app.services.chatwoot import unassign_agent
 from app.services.general_assignee import resolve_general_pool
-from app.services.lead_handover import LeadHandoverService
+from app.services.lead_handover import LeadHandoverService, admin_alert_should_suppress
 
 logger = logging.getLogger(__name__)
 
@@ -97,11 +97,16 @@ def handover_without_specialist(
     photo_urls: Optional[List[str]] = None,
     skip_admin_alert: bool = False,
     customer_told_unit_check: bool = False,
+    handover_active: bool = False,
+    alert_already_sent: bool = False,
 ) -> Dict[str, Any]:
     """Assign general employees, or alert admins and clear the Chatwoot assignee."""
     service = service or LeadHandoverService()
     note = with_photo_links(note, photo_urls)
-    if skip_admin_alert:
+    duplicate_alert = skip_admin_alert or admin_alert_should_suppress(
+        conversation_id, handover_active, alert_already_sent
+    )
+    if duplicate_alert:
         body = (
             f"{note}\nPhoto handover is already in place. Duplicate admin alert skipped."
         ).strip()
@@ -110,12 +115,17 @@ def handover_without_specialist(
                 service.send_private_note_func(conversation_id, body)
             except Exception as exc:
                 logger.warning("Could not post duplicate photo note: %s", exc)
+        logger.info(
+            "Admin alert suppressed conv=%s reason=handover_active",
+            conversation_id,
+        )
         logger.info("photo handover duplicate admin alert skipped conversation_id=%s", conversation_id)
         return {
             "assignment_verified": False,
             "assigned_agents": [],
             "admin_alert": False,
             "alert_skipped": True,
+            "alert_suppressed": True,
             "unassigned": False,
             "reason": reason,
         }
@@ -191,6 +201,8 @@ def handover_without_specialist(
             inbox_id=inbox_id,
             template_phone_number_id="",
             customer_told_unit_check=told_check,
+            handover_active=handover_active,
+            alert_already_sent=alert_already_sent,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)
@@ -200,10 +212,12 @@ def handover_without_specialist(
             service.update_status_func(conversation_id, "open")
         except Exception as exc:
             logger.warning("Could not leave conversation open: %s", exc)
+    suppressed = bool((alert or {}).get("alert_suppressed"))
     return {
         "assignment_verified": False,
         "assigned_agents": [],
-        "admin_alert": True,
+        "admin_alert": not suppressed and not (alert or {}).get("error"),
+        "alert_suppressed": suppressed,
         "unassigned": cleared,
         "reason": reason,
         "alert": alert,
