@@ -1,8 +1,8 @@
-"""General Pool membership for photo no-match and 131026 assignment.
+"""General Pool membership for photo no-match and 131026 notification.
 
-The pool is active, approved, untagged admins. Employees and agents are not
-members. One assignee is chosen: earliest created_at, then lowest id, among
-users who map to a non-bot Chatwoot agent.
+The pool is every active, approved, untagged admin. Employees and agents are
+not members. Each qualifying admin with a phone is notified. Nobody is
+assigned individually.
 """
 
 import datetime
@@ -27,6 +27,7 @@ from app.services.general_assignee import (
     resolve_general_handover_assignees,
 )
 from app.services.handover_assignee import NO_POOL_MEMBER_NOTE, handover_without_specialist
+from app.services.lead_handover import clear_admin_alert_dedupe, forget_admin_alert
 
 
 def _member(**overrides):
@@ -167,140 +168,50 @@ class GeneralPoolMembershipTests(unittest.TestCase):
         self.assertNotIn("specialization_locations", sql)
         self.assertNotIn("specialization_property_types", sql)
 
-    def test_resolver_picks_the_earliest_admin_with_a_chatwoot_agent(self):
-        no_agent = _member(
-            id="user-no-cw",
-            full_name="No Chatwoot",
-            email="none@example.com",
-            created_at=datetime.datetime(2020, 1, 1),
-        )
-        later = _member(
-            id="user-later",
-            full_name="Later Admin",
-            email="later@example.com",
-            created_at=datetime.datetime(2023, 6, 1),
-        )
-        earlier = _member(
-            id="user-earlier",
-            full_name="Earlier Admin",
-            email="earlier@example.com",
-            created_at=datetime.datetime(2022, 1, 1),
-        )
-        employee = _member(
-            id="user-employee",
-            role="employee",
-            full_name="Employee",
-            email="employee@example.com",
-            created_at=datetime.datetime(2019, 1, 1),
-        )
+    def test_resolver_returns_every_qualifying_admin(self):
+        first = _member(id="user-first", full_name="First Admin", email="first@example.com")
+        second = _member(id="user-second", full_name="Second Admin", email="second@example.com")
+        employee = _member(id="user-employee", role="employee", full_name="Employee", email="employee@example.com")
         tagged = _member(
             id="user-tagged",
             full_name="Tagged Admin",
             email="tagged@example.com",
             assigned_locations=["KL"],
-            created_at=datetime.datetime(2018, 1, 1),
         )
-        bot = _member(
-            id="user-bot",
-            full_name="AI Agent",
-            email="ai-agent@example.com",
-            created_at=datetime.datetime(2017, 1, 1),
-        )
+        bot = _member(id="user-bot", full_name="AI Agent", email="ai-agent@example.com")
         db = MagicMock()
         db.query.return_value.filter.return_value.all.return_value = [
-            later, no_agent, employee, tagged, bot, earlier,
+            second, employee, tagged, bot, first,
         ]
-        looked_up = []
-
-        def _lookup(email):
-            looked_up.append(email)
-            if email == "none@example.com":
-                return None
-            if email == "earlier@example.com":
-                return {"id": 15, "name": "Earlier Admin", "email": email}
-            if email == "later@example.com":
-                return {"id": 16, "name": "Later Admin", "email": email}
-            return {"id": 99, "name": "Other", "email": email}
-
-        with patch.dict(os.environ, _QUIET_ENV, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", side_effect=_lookup), \
-             self.assertLogs("app.services.general_assignee", level="INFO") as logs:
-            found = resolve_general_handover_assignees(db)
-        self.assertEqual([row.full_name for row in found], ["Earlier Admin"])
-        self.assertEqual(looked_up, ["none@example.com", "earlier@example.com"])
-        self.assertIn(
-            "General pool skip user=user-no-cw reason=no_chatwoot_agent",
-            "\n".join(logs.output),
-        )
-        self.assertNotIn("employee@example.com", looked_up)
-        self.assertNotIn("ai-agent@example.com", looked_up)
+        found = resolve_general_handover_assignees(db)
+        self.assertEqual([row.full_name for row in found], ["Second Admin", "First Admin"])
         db.close.assert_not_called()
 
-    def test_chatwoot_ai_agent_is_skipped_and_the_next_admin_is_used(self):
-        mapped_to_bot = _member(
-            id="user-mapped",
-            full_name="System Administrator",
-            email="sys@example.com",
-            created_at=datetime.datetime(2020, 1, 1),
-        )
-        human = _member(
-            id="user-human",
+    def test_crm_bot_identity_is_excluded_without_a_chatwoot_lookup(self):
+        """Notification uses the crm phone, so a missing Chatwoot agent id is not a skip.
+
+        A row whose own name or stored agent id is the bot is still excluded.
+        """
+        human = _member(id="user-human", full_name="Human Admin", email="human@example.com")
+        named_bot = _member(id="user-bot", full_name="AI Agent", email="bot@example.com")
+        staged_bot = _member(
+            id="user-staged",
             full_name="Human Admin",
-            email="human@example.com",
-            created_at=datetime.datetime(2021, 1, 1),
+            email="staged@example.com",
+            chatwoot_agent_id=1,
         )
         db = MagicMock()
-        db.query.return_value.filter.return_value.all.return_value = [mapped_to_bot, human]
-
-        def _lookup(email):
-            if email == "sys@example.com":
-                return {"id": 7, "name": "AI Agent", "email": email}
-            return {"id": 22, "name": "Human Admin", "email": email}
-
-        with patch.dict(os.environ, _QUIET_ENV, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", side_effect=_lookup), \
-             self.assertLogs("app.services.general_assignee", level="INFO") as logs:
-            found = resolve_general_handover_assignees(db)
-        self.assertEqual([row.email for row in found], ["human@example.com"])
-        self.assertIn(
-            "General pool skip user=user-mapped reason=bot_account",
-            "\n".join(logs.output),
-        )
-
-    def test_bot_agent_id_follows_staging_or_explicit_config(self):
-        human = _member(
-            id="user-human",
-            full_name="Human Admin",
-            email="human@example.com",
-        )
-        db = MagicMock()
-        db.query.return_value.filter.return_value.all.return_value = [human]
-        agent = {"id": 1, "name": "Human Admin", "email": "human@example.com"}
-
-        with patch.dict(os.environ, _QUIET_ENV, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", return_value=agent):
+        db.query.return_value.filter.return_value.all.return_value = [human, named_bot, staged_bot]
+        with patch.dict(os.environ, _QUIET_ENV, clear=False):
             kept = resolve_general_handover_assignees(db)
-        self.assertEqual([row.email for row in kept], ["human@example.com"])
+        self.assertEqual([row.email for row in kept], ["human@example.com", "staged@example.com"])
 
+        db.query.return_value.filter.return_value.all.return_value = [human, staged_bot]
         staging = dict(_QUIET_ENV)
         staging["APP_ENV"] = "staging"
-        with patch.dict(os.environ, staging, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", return_value=agent):
+        with patch.dict(os.environ, staging, clear=False):
             dropped = resolve_general_handover_assignees(db)
-        self.assertEqual(dropped, [])
-
-        configured = dict(_QUIET_ENV)
-        configured["CHATWOOT_BOT_AGENT_ID"] = "9"
-        other = dict(agent)
-        other["id"] = 9
-        with patch.dict(os.environ, configured, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", return_value=other):
-            by_env = resolve_general_handover_assignees(db)
-        self.assertEqual(by_env, [])
-        with patch.dict(os.environ, configured, clear=False), \
-             patch("app.services.general_assignee.get_chatwoot_agent_by_email", return_value=agent):
-            id_one_off_staging = resolve_general_handover_assignees(db)
-        self.assertEqual([row.email for row in id_one_off_staging], ["human@example.com"])
+        self.assertEqual([row.email for row in dropped], ["human@example.com"])
 
     def test_empty_pool_posts_no_pool_member_and_keeps_the_admin_alert(self):
         notes = []
@@ -369,28 +280,145 @@ class GeneralPoolMembershipTests(unittest.TestCase):
         self.assertFalse(any("is unassigned" in note for note in notes))
         self.assertIn("no pool member", notes)
 
-    def test_pool_member_assignment_replaces_the_previous_agent(self):
+    def _pool(self):
+        return [
+            _member(id="ada", full_name="Ada Admin", email="ada@example.com", phone_number="+60198887777"),
+            _member(id="ben", full_name="Ben Admin", email="ben@example.com", phone_number="+60197776666"),
+            _member(id="dup", full_name="Irene Duplicate", email="dup@example.com", phone_number="01165144931"),
+            _member(id="user-nophone", full_name="No Phone", email="nophone@example.com", phone_number=""),
+            _member(
+                id="tagged",
+                full_name="Tagged Admin",
+                email="tagged@example.com",
+                phone_number="+60191112222",
+                assigned_locations=["KL"],
+            ),
+            _member(id="bot", full_name="AI Agent", email="ai-agent@example.com", phone_number="+60193334444"),
+        ]
+
+    def test_every_qualifying_admin_is_alerted_once_and_deduped(self):
+        clear_admin_alert_dedupe()
         notes = []
-        with patch("app.services.handover_assignee.unassign_agent") as unassign, \
-             patch("app.services.lead_handover.send_private_note", side_effect=lambda _cid, content: notes.append(content)), \
-             patch("app.services.lead_handover.send_whatsapp_template") as template, \
-             patch("app.services.lead_handover.assign_agent", return_value=True) as assign, \
-             patch("app.services.lead_handover.get_agent_id_by_email", return_value=44), \
-             patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
+        templates = []
+
+        def _note(_cid, content):
+            notes.append(content)
+
+        def _template(**kwargs):
+            templates.append(kwargs)
+            return {"messages": [{"id": "wamid.1"}]}
+
+        quiet = dict(_QUIET_ENV)
+        quiet["CHATWOOT_ADMIN_TEAM_ID"] = ""
+        with patch.dict(os.environ, quiet, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent", return_value=True) as unassign, \
+             patch("app.services.handover_assignee.assign_team") as assign_team, \
+             patch("app.services.lead_handover.assign_agent") as assign_agent, \
+             patch("app.services.lead_handover.send_private_note", side_effect=_note), \
+             patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template), \
+             patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}), \
+             self.assertLogs("app.services.general_assignee", level="INFO") as logs:
             result = handover_without_specialist(
                 453,
                 reason="photo_no_match",
                 note="Caption-less sign photo needs an agent.",
-                assignees=[{"email": "pool@example.com", "full_name": "Pool Agent"}],
+                assignees=self._pool(),
                 photo_urls=["https://inbox.example/photo.jpg"],
             )
-        self.assertTrue(result["assignment_verified"])
-        assign.assert_called_once_with(453, 44)
+            phones = [item["to_phone"] for item in templates]
+            self.assertEqual(phones, [
+                "+601165144931",
+                "+14709202239",
+                "+60198887777",
+                "+60197776666",
+            ])
+            self.assertEqual(len(phones), len(set(phones)))
+            self.assertTrue(all(item["template_name"] == "new_lead_alert_utility" for item in templates))
+            self.assertEqual(result["notified"], ["Ada Admin", "Ben Admin", "Irene Duplicate"])
+            self.assertFalse(result["assignment_verified"])
+            self.assertTrue(result["unassigned"])
+            self.assertFalse(result["team_assigned"])
+            self.assertTrue(any("Notified: Ada Admin, Ben Admin, Irene Duplicate." in note for note in notes))
+            self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
+            self.assertNotIn("no pool member", notes)
+            self.assertNotIn("Tagged Admin", "\n".join(notes))
+            self.assertNotIn("AI Agent", "\n".join(notes))
+            self.assertNotIn("No Phone", "\n".join(notes))
+            self.assertIn("General pool skip user=user-nophone reason=no_phone", "\n".join(logs.output))
+            assign_agent.assert_not_called()
+            assign_team.assert_not_called()
+            unassign.assert_called_once_with(453)
+
+            again = handover_without_specialist(
+                453,
+                reason="photo_no_match",
+                note="Second photo while the handover is open.",
+                assignees=self._pool(),
+                handover_active=True,
+                alert_already_sent=True,
+            )
+            self.assertTrue(again["alert_skipped"])
+            self.assertEqual(len(templates), 4)
+            self.assertEqual(unassign.call_count, 1)
+
+            forget_admin_alert(453)
+            handover_without_specialist(
+                453,
+                reason="photo_no_match",
+                note="Fresh photo after resolve.",
+                assignees=self._pool(),
+                handover_active=False,
+                alert_already_sent=False,
+            )
+            self.assertEqual(len(templates), 8)
+            self.assertEqual([item["to_phone"] for item in templates[4:]], phones)
+
+    def test_team_assign_when_configured_and_unassign_when_not(self):
+        clear_admin_alert_dedupe()
+        notes = []
+        admin = _member(id="ada", full_name="Ada Admin", email="ada@example.com", phone_number="+60198887777")
+        with patch.dict(os.environ, {"CHATWOOT_ADMIN_TEAM_ID": "15"}, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent") as unassign, \
+             patch("app.services.handover_assignee.assign_team", return_value=True) as assign_team, \
+             patch("app.services.lead_handover.assign_agent") as assign_agent, \
+             patch("app.services.lead_handover.send_private_note", side_effect=lambda _cid, content: notes.append(content)), \
+             patch("app.services.lead_handover.send_whatsapp_template", return_value={"messages": [{"id": "1"}]}), \
+             patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
+            assigned = handover_without_specialist(
+                453,
+                reason="photo_no_match",
+                note="Caption-less sign photo needs an agent.",
+                assignees=[admin],
+            )
+        self.assertTrue(assigned["team_assigned"])
+        self.assertEqual(assigned["team_id"], 15)
+        self.assertFalse(assigned["unassigned"])
+        self.assertFalse(assigned["assignment_verified"])
+        assign_team.assert_called_once_with(453, 15)
         unassign.assert_not_called()
-        template.assert_not_called()
-        self.assertTrue(any("Assigned to Pool Agent" in note for note in notes))
-        self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
+        assign_agent.assert_not_called()
+        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
         self.assertNotIn("no pool member", notes)
+
+        notes.clear()
+        clear_admin_alert_dedupe()
+        with patch.dict(os.environ, {"CHATWOOT_ADMIN_TEAM_ID": ""}, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent", return_value=True) as unassign_again, \
+             patch("app.services.handover_assignee.assign_team") as assign_team_again, \
+             patch("app.services.lead_handover.send_private_note", side_effect=lambda _cid, content: notes.append(content)), \
+             patch("app.services.lead_handover.send_whatsapp_template", return_value={"messages": [{"id": "1"}]}), \
+             patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
+            cleared = handover_without_specialist(
+                454,
+                reason="photo_no_match",
+                note="Caption-less sign photo needs an agent.",
+                assignees=[admin],
+            )
+        self.assertTrue(cleared["unassigned"])
+        self.assertFalse(cleared["team_assigned"])
+        unassign_again.assert_called_once_with(454)
+        assign_team_again.assert_not_called()
+        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
 
     def test_lookup_error_does_not_claim_the_pool_was_empty(self):
         notes = []

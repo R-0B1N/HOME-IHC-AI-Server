@@ -85,6 +85,46 @@ CONFIGURED_PROPERTY_TYPES = [
 
 DEFAULT_FALLBACK_ADMIN_NUMBERS = ["+601165144931", "+14709202239"]
 
+
+def _phone_match_keys(phone: str) -> set:
+    """Forms that count as the same number for one alert copy.
+
+    Spaces and dashes are ignored. A Malaysian mobile matches its local
+    ``01…`` form, its ``60…`` form, and its ``+60…`` form, which is how
+    Irene's number is already deduped in ``get_admin_recipients``.
+    """
+    compact = re.sub(r"[\s\-().]", "", str(phone or ""))
+    digits = "".join(character for character in compact if character.isdigit())
+    keys = set()
+    if compact:
+        keys.add(compact)
+    if digits:
+        keys.add(digits)
+        keys.add("+" + digits)
+    if digits.startswith("60") and len(digits) >= 11:
+        keys.add("0" + digits[2:])
+    elif digits.startswith("0") and len(digits) >= 10:
+        international = "60" + digits[1:]
+        keys.add(international)
+        keys.add("+" + international)
+    return keys
+
+
+def _append_unique_recipients(base: List[Dict[str, str]], extras: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Keep the existing recipient order. Append a phone only when it is new."""
+    merged = list(base or [])
+    seen = set()
+    for item in merged:
+        seen |= _phone_match_keys(item.get("phone") or "")
+    for item in extras or []:
+        phone = str((item or {}).get("phone") or "").strip()
+        keys = _phone_match_keys(phone)
+        if not phone or not keys or keys & seen:
+            continue
+        seen |= keys
+        merged.append({"phone": phone, "name": (item or {}).get("name") or "Admin"})
+    return merged
+
 _SCORE_PLACEHOLDERS = {
     "",
     "to be advised",
@@ -399,6 +439,7 @@ class LeadHandoverService:
         customer_told_unit_check: bool = False,
         handover_active: bool = False,
         alert_already_sent: bool = False,
+        additional_recipients: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
@@ -440,6 +481,8 @@ class LeadHandoverService:
                 "primary_agent_phone": "",
             }
         admin_list = self.get_admin_recipients(db=db)
+        if additional_recipients:
+            admin_list = _append_unique_recipients(admin_list, additional_recipients)
         if customer_told_unit_check:
             promise_line = (
                 "The customer was told we will check this unit and update them in this chat."

@@ -2019,6 +2019,7 @@ class ConversationQueueProcessor:
             if handover_result and (
                 handover_result.get("assignment_verified")
                 or handover_result.get("unassigned")
+                or handover_result.get("team_assigned")
                 or handover_result.get("alert_skipped")
             ):
                 session["photo_handover_in_place"] = True

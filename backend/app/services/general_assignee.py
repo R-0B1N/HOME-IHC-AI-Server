@@ -10,10 +10,13 @@ The previous pool was active, approved employees and agents with
 ``receive_lead_handovers`` true and no tags. Admins were excluded by role, so
 the pool was empty and every photo or undeliverable handover unassigned.
 
-There is no round-robin. One assignee is chosen: the qualifying admin with
-the earliest ``created_at``, then the lowest id string, who maps to a real
-Chatwoot agent that is not the bot. ``handover_without_specialist`` still
-assigns every user it is given; this resolver gives it that one user.
+Nick, 2 Dec 2026, later the same day: send to all of those admins. There is
+no single pick and no rotation. A Chatwoot conversation still has one
+assignee, so this pool is a notification list, not an assignee. Chatwoot
+agent ids are not required: the WhatsApp alert uses ``crm_users.phone_number``,
+and a team assign uses ``CHATWOOT_ADMIN_TEAM_ID``. The old
+``no_chatwoot_agent`` skip is gone for that reason. The bot is still excluded
+by name, username, or email on the crm row.
 
 Legacy ``specialization_*`` columns are not a second tag set. On ``User`` they
 are properties over ``assigned_*`` (``models.py``).
@@ -27,7 +30,6 @@ from typing import Any, List, Optional
 from sqlalchemy import func, or_
 
 from app.db.models import SessionLocal, User
-from app.services.chatwoot import get_chatwoot_agent_by_email
 
 logger = logging.getLogger(__name__)
 
@@ -124,16 +126,6 @@ def crm_user_is_bot(user: Any) -> bool:
     return _identity_is_bot(name=name, email=email, username=username, agent_id=agent_id)
 
 
-def chatwoot_agent_is_bot(agent: Any) -> bool:
-    if not isinstance(agent, dict):
-        return False
-    return _identity_is_bot(
-        name=agent.get("name") or agent.get("available_name") or "",
-        email=agent.get("email") or "",
-        agent_id=agent.get("id"),
-    )
-
-
 def _is_empty_tag_list(value: Any) -> bool:
     """NULL, ``''``, ``[]``, and lists of only blank strings are untagged."""
     if value is None:
@@ -163,21 +155,24 @@ def _user_log_id(user: Any) -> str:
     return str(value)
 
 
-def _email(user: Any) -> str:
+def _phone(user: Any) -> str:
     if isinstance(user, dict):
-        return str(user.get("email") or "").strip()
-    return str(getattr(user, "email", "") or "").strip()
+        return str(user.get("phone_number") or user.get("phone") or "").strip()
+    return str(getattr(user, "phone_number", None) or getattr(user, "phone", None) or "").strip()
 
 
-def _pool_sort_key(user: Any):
-    """Earliest created_at, then lowest id. Missing timestamps sort last."""
+def _display_name(user: Any) -> str:
     if isinstance(user, dict):
-        created = user.get("created_at")
+        value = user.get("full_name") or user.get("name") or user.get("username") or user.get("email")
     else:
-        created = getattr(user, "created_at", None)
-    if created is None:
-        return (1, "", _user_log_id(user))
-    return (0, str(created), _user_log_id(user))
+        value = (
+            getattr(user, "full_name", None)
+            or getattr(user, "name", None)
+            or getattr(user, "username", None)
+            or getattr(user, "email", None)
+        )
+    text = str(value or "").strip()
+    return text or "Admin"
 
 
 def _field(user: Any, name: str, default: Any = None) -> Any:
@@ -244,60 +239,41 @@ def general_pool_query(db):
     return db.query(User).filter(*general_pool_filters())
 
 
-def _chatwoot_agent_for_user(user: Any):
-    email = _email(user)
-    if not email:
-        return None
-    try:
-        return get_chatwoot_agent_by_email(email)
-    except Exception as exc:
-        logger.warning(
-            "General pool chatwoot lookup failed user=%s: %s",
-            _user_log_id(user),
-            exc,
-        )
-        return None
+def _usable_phone(phone: str) -> bool:
+    compact = re.sub(r"[\s\-().+]", "", phone or "")
+    if not compact:
+        return False
+    if "123456789" in compact or "0000000" in compact:
+        return False
+    return True
 
 
-def _agent_id(agent: Any):
-    if not isinstance(agent, dict):
-        return None
-    agent_id = agent.get("id")
-    if agent_id is None or agent_id == "":
-        return None
-    return agent_id
+def notification_recipients(users: List[Any]) -> List[dict]:
+    """Qualifying admins who have a real phone. Everyone in the pool is notified.
 
-
-def select_pool_assignee(users: List[Any]) -> Optional[Any]:
-    """One assignee. No round-robin exists.
-
-    Walk qualifying users by earliest ``created_at``, then lowest id. Skip a
-    user with no Chatwoot agent (``General pool skip user=<id>
-    reason=no_chatwoot_agent``) and skip the bot account. The first user who
-    remains is the assignee.
+    A blank or placeholder phone is skipped and logged. No Chatwoot agent id
+    is required, and nobody is dropped for being later in the list.
     """
-    for user in sorted(users or [], key=_pool_sort_key):
-        if crm_user_is_bot(user):
-            logger.info("General pool skip user=%s reason=bot_account", _user_log_id(user))
+    found = []
+    for user in users or []:
+        if not is_general_pool_member(user):
             continue
-        agent = _chatwoot_agent_for_user(user)
-        if _agent_id(agent) is None:
-            logger.info(
-                "General pool skip user=%s reason=no_chatwoot_agent",
-                _user_log_id(user),
-            )
+        phone = _phone(user)
+        if not _usable_phone(phone):
+            logger.info("General pool skip user=%s reason=no_phone", _user_log_id(user))
             continue
-        if chatwoot_agent_is_bot(agent):
-            logger.info("General pool skip user=%s reason=bot_account", _user_log_id(user))
-            continue
-        return user
-    return None
+        found.append({
+            "phone": phone,
+            "name": _display_name(user),
+            "id": _user_log_id(user),
+        })
+    return found
 
 
 def resolve_general_pool(db: Optional[Any] = None) -> dict:
     """Return ``{"users": [...], "error": None}``. ``error`` is set when the query fails.
 
-    ``users`` is either empty or the one selected admin. A failed lookup is not
+    ``users`` is every qualifying admin, in query order. A failed lookup is not
     the same as an empty pool. Callers must not tell agents that nobody matched
     when the database query itself failed.
     """
@@ -321,13 +297,11 @@ def resolve_general_pool(db: Optional[Any] = None) -> dict:
                 db.close()
             except Exception:
                 pass
-    members = [row for row in rows if is_general_pool_member(row)]
-    chosen = select_pool_assignee(members)
-    users = [chosen] if chosen is not None else []
+    users = [row for row in rows if is_general_pool_member(row)]
     logger.info("General pool lookup users=%s error=%s", len(users), None)
     return {"users": users, "error": None}
 
 
 def resolve_general_handover_assignees(db: Optional[Any] = None) -> List[Any]:
-    """The one selected untagged admin, or an empty list."""
+    """Every qualifying untagged admin, or an empty list."""
     return list(resolve_general_pool(db).get("users") or [])
