@@ -30,11 +30,14 @@ from app.services.role_contract import (
     UNVERIFIED_REPLY_FALLBACK,
 )
 from app.services.db_services import (
+    default_suppression_numbers,
     extract_phone_candidates,
     find_matching_property,
     find_similar_properties,
+    reply_quotes_printed_number,
     resolve_sign_contact,
     search_properties,
+    suppressed_phone_like,
 )
 from app.services.system_prompts import (
     detect_customer_language,
@@ -685,10 +688,236 @@ _PHOTO_REQUEST_NOTE = re.compile(
 )
 
 _SIGN_FOLLOWUP = {
-    "zh": "这张招牌上的号码是 Home IHC 的。我们会先核对这个单位，然后再跟进。",
-    "ms": "Nombor pada papan ini ialah nombor Home IHC. Kami akan semak unit ini dan follow up dengan anda.",
-    "en": "This sign uses a Home IHC line. We will check that unit and follow up with you.",
+    "zh": "谢谢你发来的照片！我会先和团队核对这个单位，稍后在这里通知你。",
+    "ms": "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini sebentar lagi.",
+    "en": "Thanks for the photo! I'll check this unit with our team and update you here shortly.",
 }
+
+_PHOTO_ALREADY_WITH_TEAM = {
+    "zh": "照片已经在团队这里了。",
+    "ms": "Gambar itu sudah bersama pasukan kami.",
+    "en": "The photo is already with the team.",
+}
+
+_LEADING_GREETING = re.compile(
+    r"^(?:hi|hello|hey|hai|halo|您好|你好)\b(?:\s+\w+){0,3}\s*[!！,，.。:：😊🙂]*\s*",
+    re.IGNORECASE,
+)
+_THANKS_SENTENCE = re.compile(
+    r"\bthanks\b|thank you|terima kasih|谢谢",
+    re.IGNORECASE,
+)
+_SEPARATE_SEARCH = re.compile(
+    r"\bland\b|\btanah\b|\bhouse\b|\brumah\b|for sale|dijual|出售|bentong|"
+    r"\bany\b|\blooking\b|农业|地皮|农地",
+    re.IGNORECASE,
+)
+
+
+_SIGN_PROMISE = re.compile(
+    r"follow up|get back to you|check and get back|跟进",
+    re.IGNORECASE,
+)
+
+
+def photo_handover_is_active(session: dict) -> bool:
+    """True while an unmatched-sign handover is still the live state of this chat."""
+    if not isinstance(session, dict):
+        return False
+    if session.get("photo_no_match") or session.get("photo_handover_in_place"):
+        return True
+    if session.get("handover_requested") == "photo_no_match":
+        return True
+    if session.get("customer_told_unit_check") and (
+        session.get("photo_agent_alerted_at") or session.get("admin_alert_sent_at")
+    ):
+        return True
+    return False
+
+
+def _turn_has_photo(text: str, images) -> bool:
+    lowered = (text or "").lower()
+    if images:
+        return True
+    return "[customer sent a photo.]" in lowered or "[photo shows:" in lowered
+
+
+def separate_customer_question(own_words: str) -> bool:
+    """A question in the same burst that is not only 'is this unit available / how much'."""
+    text = re.sub(
+        r"^(?:hi|hello|hey|hai|halo)[,!.\s]+",
+        "",
+        (own_words or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if not text:
+        return False
+    if _sign_question_note("en", text) and not _SEPARATE_SEARCH.search(text):
+        return False
+    if "?" in text or "？" in text:
+        return True
+    return bool(_SEPARATE_SEARCH.search(text))
+
+
+def constrain_listing_addon(text: str) -> str:
+    """Keep the land/listing answer. Drop a greeting, a second thank-you, and a photo request."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    parts = _SENTENCE_SPLIT.split(raw)
+    if len(parts) <= 1:
+        parts = re.split(r"(?<=[.!?？！])\s*", raw)
+    kept = []
+    for part in parts:
+        piece = part.strip()
+        if not piece:
+            continue
+        if customer_media_request(piece):
+            continue
+        if _THANKS_SENTENCE.search(piece) and not _SEPARATE_SEARCH.search(piece):
+            continue
+        piece = _LEADING_GREETING.sub("", piece).strip()
+        piece = re.sub(r"^[😊🙂👋,\s]+", "", piece).strip()
+        if not piece:
+            continue
+        kept.append(piece)
+    return " ".join(kept).strip()
+
+
+def photo_handover_followup_reply(language: str, own_words: str = "") -> str:
+    """Text after a photo handover: the photo is already with the team, then the canned ask."""
+    language = language or "en"
+    ack = _PHOTO_ALREADY_WITH_TEAM.get(language, _PHOTO_ALREADY_WITH_TEAM["en"])
+    note = _sign_question_note(language, own_words or "")
+    if note:
+        return f"{ack} {note}"
+    return ack
+
+
+def customer_sign_reply(
+    language: str,
+    own_words: str = "",
+    model_reply: str = "",
+    listing_reply: str = "",
+) -> str:
+    """Canned public reply for an unmatched sign photo.
+
+    The model reply is ignored. It must not add a greeting, a second thank-you,
+    a price, or a phone number painted on the sign. Availability and rent use
+    the canned note. A separate question, such as land for sale, keeps the
+    normal listing answer on the same line as the photo acknowledgement.
+    """
+    del model_reply
+    base = _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
+    extra = _sign_question_note(language or "en", own_words or "")
+    photo = f"{base} {extra}".strip() if extra else base
+    if listing_reply and separate_customer_question(own_words):
+        addon = constrain_listing_addon(listing_reply)
+        if addon:
+            return f"{photo} {addon}".strip()
+    return photo
+
+
+def listing_reply_for_customer_words(
+    own_words: str,
+    *,
+    session: dict,
+    conversation_history: str,
+    customer_name: str,
+    language: str,
+    collected_data: dict,
+) -> str:
+    """Run the regular land/listing search and reply on the customer's own words."""
+    memory = MultiIntentMemoryTracker.update_session_memory(
+        session, own_words, conversation_history or ""
+    )
+    criteria = dict(memory.get("primary_criteria") or {})
+    properties = []
+    if any(value for value in criteria.values() if value and str(value).lower() not in {"none", "null", ""}):
+        try:
+            properties = search_properties(criteria, limit=5) or []
+        except Exception:
+            logger.warning("Listing search failed for a photo-batch question", exc_info=True)
+            properties = []
+    analysis = generate_conversational_response(
+        text=own_words,
+        cached_property=None,
+        available_properties=properties,
+        hybrid_properties=[],
+        memory_context=memory,
+        conversation_history=conversation_history or "",
+        collected_data=dict(collected_data or {}),
+        customer_name=customer_name,
+        customer_language=language or "en",
+        images=[],
+    )
+    return ((analysis or {}).get("response") or "").strip()
+
+
+def _sign_question_note(language: str, own_words: str) -> str:
+    low = (own_words or "").lower()
+    availability = bool(re.search(
+        r"available|availability|masih ada|ada lagi|还在|还有吗|空着",
+        low,
+    ))
+    rent = bool(re.search(
+        r"how much|per month|monthly|sewa sebulan|sebulan|berapa|租金|一个月|每月",
+        low,
+    ))
+    if language == "zh":
+        if availability and rent:
+            return "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。"
+        if availability:
+            return "你问这间还在不在。团队核对后，我会在这里告诉你。我现在还不能确认。"
+        if rent:
+            return "你问每个月租金多少。团队核对后，我会在这里告诉你。我现在还不能报价格。"
+        return ""
+    if language == "ms":
+        if availability and rent:
+            return "Anda tanya sama ada unit ini masih ada dan berapa sewa sebulan. Saya akan sahkan kedua-duanya di sini selepas pasukan semak. Saya belum ada harga untuk dikongsi."
+        if availability:
+            return "Anda tanya sama ada unit ini masih ada. Saya akan sahkan di sini selepas pasukan semak."
+        if rent:
+            return "Anda tanya berapa sewa sebulan. Saya akan sahkan di sini selepas pasukan semak. Saya belum ada harga untuk dikongsi."
+        return ""
+    if availability and rent:
+        return "You asked whether this unit is available and what the monthly rent is. I will confirm both in this chat after the team checks. I do not have a price to share yet."
+    if availability:
+        return "You asked whether this unit is available. I will confirm that in this chat after the team checks."
+    if rent:
+        return "You asked about the monthly rent. I will confirm that in this chat after the team checks. I do not have a price to share yet."
+    return ""
+
+
+def _public_sign_reply(text: str, language: str) -> str:
+    """Drop a false follow-up promise. Keep any other sentence about the sign."""
+    parts = _SENTENCE_SPLIT.split((text or "").strip()) if text else []
+    kept = []
+    for part in parts:
+        if not part.strip():
+            continue
+        if _SIGN_PROMISE.search(part) or _PHOTO_REQUEST_NOTE.search(part):
+            continue
+        kept.append(part.strip())
+    cleaned = " ".join(kept).strip()
+    if cleaned:
+        return cleaned
+    return _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
+
+
+def _recognised_sign_photo(raw_text: str, sign_contact: dict) -> bool:
+    """A caption-less turn that actually looks like a board, not any photo."""
+    advert = analyze_advert_text(raw_text or "")
+    if advert.get("rental") or advert.get("sale"):
+        return True
+    if (sign_contact or {}).get("staff_hit") or (sign_contact or {}).get("phones"):
+        return True
+    from app.services.db_services import extract_phone_like_runs, is_invalid_length_malaysian_01x
+
+    runs = extract_phone_like_runs(raw_text or "")
+    if runs or any(is_invalid_length_malaysian_01x(run) for run in runs):
+        return True
+    return False
 
 
 def _is_captionless_photo(text: str, images=None) -> bool:
@@ -894,15 +1123,21 @@ def guard_own_staff_phone_reply(
     listing_matched: bool = False,
     language: str = "en",
     extra_numbers=None,
+    captionless: bool = False,
+    photo_text: str = "",
 ) -> str:
     """
     A reply must not send the customer back to a number painted on our own sign.
-    With no listing row, say Home IHC will check that unit and follow up.
+    With no listing row, say a team member will check that unit in this chat.
+    Fuzzy staff matches and invalid-length 01x strings are suppression only.
     """
     text = reply or ""
     if not text:
         return text
+    staff_numbers = default_suppression_numbers(extra_numbers)
     has_digits = reply_contains_staff_phone(text, extra_numbers)
+    fuzzy = suppressed_phone_like(text, staff_numbers)
+    printed = captionless and reply_quotes_printed_number(text, photo_text)
     callish = bool(_PHOTO_REQUEST_NOTE.search(text))
     replace = False
     if staff_hit and not listing_matched:
@@ -910,6 +1145,24 @@ def guard_own_staff_phone_reply(
     elif staff_hit and (has_digits or callish):
         replace = True
     elif has_digits and callish:
+        replace = True
+    elif captionless and not listing_matched and (fuzzy or (callish and printed)):
+        replace = True
+    elif captionless and listing_matched and (fuzzy or (callish and (printed or has_digits))):
+        kept = []
+        for part in _SENTENCE_SPLIT.split(text.strip()):
+            if not part.strip():
+                continue
+            if suppressed_phone_like(part, staff_numbers):
+                continue
+            if _PHOTO_REQUEST_NOTE.search(part) and (
+                reply_quotes_printed_number(part, photo_text) or reply_contains_staff_phone(part, extra_numbers)
+            ):
+                continue
+            kept.append(part.strip())
+        text = " ".join(kept).strip()
+        if text:
+            return text
         replace = True
     if not replace:
         return text
@@ -1106,6 +1359,23 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             "updated_session": session
         }
 
+    # Text after an unmatched-sign handover stays on that handover. No new alert,
+    # no request for the photo that is already with the team, no free LLM reply.
+    if photo_handover_is_active(session) and not _turn_has_photo(actual_text, images):
+        follow_reply = photo_handover_followup_reply(customer_lang, own_words)
+        session["customer_told_unit_check"] = True
+        session["photo_followup"] = True
+        MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
+        return {
+            "response": follow_reply,
+            "handover": False,
+            "handover_reason": None,
+            "promises_handover": False,
+            "photo_followup": True,
+            "images_to_send": [],
+            "updated_session": session,
+        }
+
     # 2. Dynamic Semantic Turn Classification & Step 1 / 2 Category Selection Detection BEFORE Property Matching
     title_document = is_title_document(session.get("latest_document_extract"))
     # The queue processor already classified this turn. Reuse that result unless
@@ -1168,10 +1438,17 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # 2.5 Match Specific Property in Database ONLY for Buyer / General turns (never inject inventory into Seller/Agent turns)
     matched_prop = None
     sign_contact = {}
+    this_turn_photo_no_match = False
     if captionless_photo or extract_phone_candidates(raw_text):
         sign_contact = resolve_sign_contact(raw_text)
     session["sign_contact"] = sign_contact
-    if captionless_photo and not is_seller_or_agent_turn:
+    sign_photo_with_text = (
+        not captionless_photo
+        and not is_seller_or_agent_turn
+        and (bool(images) or "[photo shows:" in (raw_text or "").lower())
+        and _recognised_sign_photo(raw_text, sign_contact)
+    )
+    if (captionless_photo or sign_photo_with_text) and not is_seller_or_agent_turn:
         # This turn only. A session is keyed by phone, so yesterday's Putrajaya
         # listing must not ride along on a caption-less sign photo. A staff
         # number on the sign is not a listing: agent_phone is shared.
@@ -1193,11 +1470,20 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             matched_prop = None
             session["listing_match_source"] = None
             if decision["reason"]:
-                logger.info("photo match rejected reason=%s", decision["reason"])
+                reject_reason = decision["reason"]
+                logger.info("photo match rejected reason=%s", reject_reason)
             elif phone_picked_row:
+                reject_reason = "agent_phone_only"
                 logger.info("photo match rejected reason=agent_phone_only")
             else:
+                reject_reason = "no_candidate"
                 logger.info("caption-less photo listing match source=none")
+                logger.info("photo match rejected reason=no_candidate")
+            if _recognised_sign_photo(raw_text, sign_contact):
+                this_turn_photo_no_match = True
+                session["photo_no_match"] = True
+                session["photo_reject_reason"] = reject_reason
+                logger.info("photo_no_match armed reason=%s", reject_reason)
     elif not is_seller_or_agent_turn:
         matched_prop = find_matching_property(raw_text)
         if matched_prop:
@@ -1287,10 +1573,18 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         for stale_k in ("buyer_budget", "buyer_property_type", "property_of_interest"):
             collected_data.pop(stale_k, None)
     elif turn_intent == "buyer_search":
-        buyer_track["status"] = "active"
-        buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
-        session["current_agent"] = "BUYER"
-        collected_data["customer_category"] = "buyer"
+        existing_category = str(collected_data.get("customer_category") or "").lower()
+        existing_agent = str(session.get("current_agent") or "").upper()
+        keep_renter = existing_category in {"renter", "tenant"} or existing_agent == "RENTER"
+        if keep_renter and not is_explicit_buy(own_words):
+            collected_data["customer_category"] = "renter"
+            session["current_agent"] = "RENTER"
+            session.setdefault("renter_track", {})["status"] = "active"
+        else:
+            buyer_track["status"] = "active"
+            buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
+            session["current_agent"] = "BUYER"
+            collected_data["customer_category"] = "buyer"
     elif turn_intent in ["agent_inquiry", "agent"]:
         agent_track = session.setdefault("agent_track", {})
         agent_track["status"] = "active"
@@ -1444,6 +1738,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             and _active_role not in {"seller", "landlord", "owner"}
             and _curr_cat not in ["seller", "agent"]
             and not is_listing_question(raw_text)
+            and not (_curr_cat in {"renter", "tenant"} and not is_explicit_buy(own_words))
         ):
             collected_data["customer_category"] = _active_role
 
@@ -1719,7 +2014,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # seller Turn-1 that only names land and a town still must not.
     qualified_now = hot_lead_qualified(current_role, collected_data, raw_text)
     handover_reason = None
-    if user_wants_immediate_human:
+    if this_turn_photo_no_match:
+        handover_reason = "photo_no_match"
+    elif user_wants_immediate_human:
         handover_reason = "explicit_human"
     elif has_viewing_confirmation:
         handover_reason = "viewing"
@@ -1746,10 +2043,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     elif handover_reason == "qualified":
         handover = True
         session["state"] = "COMPLETED"
+    elif handover_reason == "photo_no_match":
+        handover = True
 
     if handover:
         session["handover"] = True
-        session["state"] = "COMPLETED"
+        if handover_reason != "photo_no_match":
+            session["state"] = "COMPLETED"
 
     # Track viewing acknowledgement status if user expressed inspection intent
     if user_books_cached_viewing or bool(asked_meeting) or any(k in raw_text.lower() for k in ["viewing", "看房", "睇楼", "tengok rumah", "tengok tanah", "arrange viewing", "schedule viewing"]):
@@ -1774,7 +2074,28 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         listing_matched=bool(matched_prop),
         language=customer_lang,
         extra_numbers=(sign_contact or {}).get("phones") or [],
+        captionless=captionless_photo,
+        photo_text=raw_text,
     )
+    if this_turn_photo_no_match:
+        # The canned reply is the promise. Do not use the pre-rewrite LLM flag.
+        # A separate question in the same burst still gets the normal listing answer.
+        session["customer_told_unit_check"] = True
+        listing_reply = ""
+        if separate_customer_question(own_words):
+            listing_reply = listing_reply_for_customer_words(
+                own_words,
+                session=session,
+                conversation_history=conversation_history,
+                customer_name=current_user_name,
+                language=customer_lang,
+                collected_data=collected_data,
+            )
+        response_text = customer_sign_reply(
+            customer_lang, own_words, response_text, listing_reply=listing_reply
+        )
+        promises_handover = True
+        handover_promised = True
 
     # Persist updated multi-intent memory and profile to Customer table
     MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
@@ -2073,12 +2394,14 @@ def _minimal_reply_prompt(
         intent_example = "seller"
     else:
         track = (
-            "Do not call them a seller, owner, or landlord. A photo, 'is it still available', "
-            "or 'how much is this' is a buyer question or an unresolved buy-versus-rent question. "
+            "Do not call them a seller, owner, or landlord. "
+            "A FOR RENT sign is a tenant question, not a buyer question. "
+            "'Is it still available' or 'how much is this' is a buyer question "
+            "or an unresolved buy-versus-rent question. "
             "Do not ask for land size, a title, or an asking price. "
             "Answer their latest property question using only facts you were given."
         )
-        intent_example = "buyer"
+        intent_example = "tenant" if customer_sent_image else "buyer"
     lang = (customer_language or "en").upper()
     photo_rule = f" {IMAGE_TURN_NO_MEDIA_REQUEST}" if customer_sent_image else ""
     return (
