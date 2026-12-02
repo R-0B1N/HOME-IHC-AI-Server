@@ -23,6 +23,7 @@ from app.services.chatwoot import (
     get_agent_id_by_email,
 )
 from app.services.db_services import get_active_agents_and_employees
+from app.services.general_assignee import notification_recipients, resolve_general_pool
 
 logger = logging.getLogger(__name__)
 
@@ -356,17 +357,30 @@ class LeadHandoverService:
         self.assign_agent_func = assign_agent_func or assign_agent
         self.get_agent_id_func = get_agent_id_func or get_agent_id_by_email
 
-    def get_admin_recipients(self, db: Optional[Any] = None) -> List[Dict[str, str]]:
+    def get_admin_recipients(
+        self,
+        db: Optional[Any] = None,
+        untagged_only: bool = False,
+    ) -> List[Dict[str, str]]:
         """
-        Dynamically resolves active admin recipients.
-        Irene Leong (+601165144931) is ALWAYS primary at index 0.
-        Followed by all other active admin users from crm_users (role == 'admin', is_active == True).
+        Dynamically resolves admin alert recipients.
+
+        Irene Leong (+601165144931) is always first. The default list then
+        adds every other active admin from crm_users (role == 'admin',
+        is_active == True) and DEFAULT_FALLBACK_ADMIN_NUMBERS.
+
+        Photo no-match and 131026 pass untagged_only=True. That list is Irene,
+        the fallback numbers, then general-pool phones (active, approved,
+        untagged admins, not the AI Agent). It does not add every active admin.
+        Tagged admins are left out. Other callers leave the flag false.
         """
         irene_phone = "+601165144931"
         recipients = [
             {"phone": irene_phone, "name": "Irene Leong (Main Number)"}
         ]
-        
+        if untagged_only:
+            return self._untagged_pool_recipients(recipients, db)
+
         seen_phones = {"+601165144931", "601165144931", "01165144931"}
         
         if db is not None:
@@ -399,6 +413,36 @@ class LeadHandoverService:
                 recipients.append({"phone": fallback_phone, "name": f"Admin ({fallback_phone})"})
                 
         return recipients
+
+    def _untagged_pool_recipients(
+        self,
+        recipients: List[Dict[str, str]],
+        db: Optional[Any],
+    ) -> List[Dict[str, str]]:
+        """Irene, fallback numbers, then general-pool phones. Never tagged admins.
+
+        ``db is None`` does not open a session. The handover caller already
+        resolved the pool and appends those phones. A passed session is
+        filtered with the general-pool rules, not the all-active-admin query.
+        """
+        pool = []
+        if db is not None:
+            try:
+                looked = resolve_general_pool(db)
+            except Exception as exc:
+                logger.warning("Could not query untagged admin users from DB: %s", exc)
+                looked = {"users": [], "error": str(exc)}
+            if not looked.get("error"):
+                pool = [
+                    {"phone": item["phone"], "name": item["name"]}
+                    for item in notification_recipients(looked.get("users") or [])
+                ]
+        fallbacks = [
+            {"phone": phone, "name": f"Admin ({phone})"}
+            for phone in self.default_fallback_admins
+        ]
+        merged = _append_unique_recipients(recipients, fallbacks)
+        return _append_unique_recipients(merged, pool)
 
     def _assign_verified(self, conversation_id, agent) -> bool:
         """True only when Chatwoot resolved the agent's email and assign_agent succeeded."""
@@ -440,20 +484,23 @@ class LeadHandoverService:
         handover_active: bool = False,
         alert_already_sent: bool = False,
         additional_recipients: Optional[List[Dict[str, str]]] = None,
+        untagged_only: bool = False,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
 
-        Irene and the existing admin recipient list get a private alert.
+        Irene and the admin recipient list get a private alert.
         The customer conversation is not assigned, no specialist is named,
         and nothing promises that someone will contact the customer.
 
-        Recipients come from get_admin_recipients: Irene Leong is always
-        first (+601165144931, already configured), then active crm_users
-        admins with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS. No phone
-        is invented here. The Chatwoot conversation is not assigned to Irene
-        or to a specialist; there is no assign-to-admin path that would keep
-        the customer reply from naming someone.
+        Recipients come from get_admin_recipients. The default is every
+        active crm_users admin with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS.
+        Photo no-match and 131026 pass untagged_only=True so the general pool
+        replaces that all-admin query. Irene Leong stays first
+        (+601165144931). No phone is invented here. The Chatwoot conversation
+        is not assigned to Irene or to a specialist; there is no
+        assign-to-admin path that would keep the customer reply from naming
+        someone.
         """
         if admin_alert_should_suppress(conversation_id, handover_active, alert_already_sent):
             remember_admin_alert(conversation_id)
@@ -480,7 +527,7 @@ class LeadHandoverService:
                 "primary_agent_name": "",
                 "primary_agent_phone": "",
             }
-        admin_list = self.get_admin_recipients(db=db)
+        admin_list = self.get_admin_recipients(db=db, untagged_only=untagged_only)
         if additional_recipients:
             admin_list = _append_unique_recipients(admin_list, additional_recipients)
         if customer_told_unit_check:

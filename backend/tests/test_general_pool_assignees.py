@@ -27,7 +27,7 @@ from app.services.general_assignee import (
     resolve_general_handover_assignees,
 )
 from app.services.handover_assignee import NO_POOL_MEMBER_NOTE, handover_without_specialist
-from app.services.lead_handover import clear_admin_alert_dedupe, forget_admin_alert
+from app.services.lead_handover import LeadHandoverService, clear_admin_alert_dedupe, forget_admin_alert
 
 
 def _member(**overrides):
@@ -434,6 +434,372 @@ class GeneralPoolMembershipTests(unittest.TestCase):
             )
         self.assertTrue(any("lookup failed" in note for note in notes))
         self.assertNotIn("no pool member", notes)
+
+
+def _db(rows):
+    """User queries return ``rows``. Other models look empty, so dispatch does not invent a customer."""
+    db = MagicMock()
+
+    def query(model):
+        result = MagicMock()
+        if getattr(model, "__name__", "") == "User":
+            result.filter.return_value.all.return_value = list(rows)
+        else:
+            result.filter.return_value.all.return_value = []
+            result.filter.return_value.first.return_value = None
+        return result
+
+    db.query.side_effect = query
+    return db
+
+
+def _handover_roster():
+    """Mixed crm rows. Only untagged approved active admins with a phone are the pool."""
+    return [
+        _member(
+            id="loc",
+            full_name="Location Tagged",
+            email="loc@example.com",
+            phone_number="+60191110001",
+            assigned_locations=["Bentong"],
+            assigned_property_types=[],
+        ),
+        _member(
+            id="typ",
+            full_name="Type Tagged",
+            email="typ@example.com",
+            phone_number="+60192220002",
+            assigned_locations=[],
+            assigned_property_types=["Rental"],
+        ),
+        _member(
+            id="open",
+            full_name="Open Admin",
+            email="open@example.com",
+            phone_number="+60193330003",
+            receive_lead_handovers=False,
+        ),
+        _member(
+            id="open-spaced",
+            full_name="Open Admin Spaced",
+            email="open-spaced@example.com",
+            phone_number="+60 19-333 0003",
+        ),
+        _member(id="user-nophone", full_name="No Phone", email="nophone@example.com", phone_number=""),
+        _member(
+            id="inactive",
+            full_name="Inactive Admin",
+            email="inactive@example.com",
+            phone_number="+60194440004",
+            is_active=False,
+        ),
+        _member(
+            id="unapproved",
+            full_name="Unapproved Admin",
+            email="unapproved@example.com",
+            phone_number="+60195550005",
+            is_approved=False,
+        ),
+        _member(
+            id="employee",
+            full_name="Employee Ada",
+            email="employee@example.com",
+            phone_number="+60196660006",
+            role="employee",
+        ),
+        _member(
+            id="agent",
+            full_name="Agent Ada",
+            email="agent@example.com",
+            phone_number="+60196660016",
+            role="agent",
+        ),
+        _member(
+            id="bot",
+            full_name="AI Agent",
+            email="ai-agent@example.com",
+            phone_number="+60197770007",
+        ),
+        _member(
+            id="blank",
+            full_name="Blank Tags",
+            email="blank@example.com",
+            phone_number="+60198880008",
+            assigned_locations="",
+            assigned_property_types=["", "  "],
+        ),
+        _member(
+            id="nulls",
+            full_name="Null Tags",
+            email="nulls@example.com",
+            phone_number="+60191000010",
+            assigned_locations=None,
+            assigned_property_types=None,
+        ),
+        _member(
+            id="fallback-dup",
+            full_name="Fallback Duplicate",
+            email="fallback@example.com",
+            phone_number="14709202239",
+        ),
+        _member(
+            id="irene-local",
+            full_name="Irene Local",
+            email="irene-local@example.com",
+            phone_number="01165144931",
+        ),
+    ]
+
+
+_HANDOVER_PHONES = [
+    "+601165144931",
+    "+14709202239",
+    "+60193330003",
+    "+60198880008",
+    "+60191000010",
+]
+
+_EXCLUDED_HANDOVER_PHONES = [
+    "+60191110001",
+    "+60192220002",
+    "+60 19-333 0003",
+    "+60194440004",
+    "+60195550005",
+    "+60196660006",
+    "+60196660016",
+    "+60197770007",
+    "14709202239",
+    "01165144931",
+]
+
+
+def _alert_service(templates):
+    return LeadHandoverService(
+        get_active_agents_func=lambda: [],
+        send_template_func=lambda **kwargs: templates.append(kwargs) or {"messages": [{"id": "wamid.1"}]},
+        send_contact_func=MagicMock(),
+        send_private_note_func=MagicMock(),
+        apply_label_func=MagicMock(),
+        set_priority_func=MagicMock(),
+        update_status_func=MagicMock(),
+        get_or_create_contact_func=MagicMock(return_value=1),
+        create_conversation_func=MagicMock(return_value=2),
+        get_agent_id_func=lambda email: 77,
+        assign_agent_func=lambda conversation_id, agent_id: True,
+        session_factory=lambda: (_ for _ in ()).throw(RuntimeError("live session is not used")),
+    )
+
+
+class HandoverAlertRecipientScopeTests(unittest.TestCase):
+    def setUp(self):
+        clear_admin_alert_dedupe()
+
+    def test_handover_alerts_untagged_admins_only(self):
+        """Location tags and property-type tags each drop that admin. Irene and the fallback stay."""
+        db = _db(_handover_roster())
+        templates = []
+        notes = []
+        service = LeadHandoverService(
+            send_template_func=lambda **kwargs: templates.append(kwargs) or {"messages": [{"id": "wamid.1"}]},
+            send_private_note_func=lambda _cid, content: notes.append(content) or True,
+            update_status_func=lambda *_args, **_kwargs: {"status": "open"},
+            session_factory=lambda: (_ for _ in ()).throw(RuntimeError("live session is not used")),
+        )
+        direct = [item["phone"] for item in service.get_admin_recipients(db=db, untagged_only=True)]
+        self.assertEqual(direct, _HANDOVER_PHONES)
+
+        quiet = dict(_QUIET_ENV)
+        quiet["CHATWOOT_ADMIN_TEAM_ID"] = ""
+        with patch.dict(os.environ, quiet, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent", return_value=True) as unassign, \
+             patch("app.services.handover_assignee.assign_team") as assign_team, \
+             self.assertLogs("app.services.general_assignee", level="INFO") as logs:
+            for reason, conversation_id in (("photo_no_match", 8801), ("undeliverable_131026", 8802)):
+                with self.subTest(reason=reason):
+                    templates.clear()
+                    notes.clear()
+                    clear_admin_alert_dedupe()
+                    result = handover_without_specialist(
+                        conversation_id,
+                        reason=reason,
+                        note="Needs an admin.",
+                        service=service,
+                        db=db,
+                    )
+                    phones = [item["to_phone"] for item in templates]
+                    self.assertEqual(phones, _HANDOVER_PHONES)
+                    self.assertEqual(len(phones), len(set(phones)))
+                    for excluded in _EXCLUDED_HANDOVER_PHONES:
+                        self.assertNotIn(excluded, phones)
+                    self.assertTrue(all(item["template_name"] == "new_lead_alert_utility" for item in templates))
+                    self.assertEqual(result["notified"], [
+                        "Open Admin",
+                        "Open Admin Spaced",
+                        "Blank Tags",
+                        "Null Tags",
+                        "Fallback Duplicate",
+                        "Irene Local",
+                    ])
+                    self.assertTrue(result["admin_alert"])
+                    self.assertFalse(result["assignment_verified"])
+                    self.assertTrue(result["unassigned"])
+                    self.assertFalse(result["team_assigned"])
+                    joined = "\n".join(notes)
+                    self.assertIn(
+                        "Notified: Open Admin, Open Admin Spaced, Blank Tags, Null Tags, Fallback Duplicate, Irene Local.",
+                        joined,
+                    )
+                    self.assertNotIn(NO_POOL_MEMBER_NOTE, notes)
+                    for excluded_name in (
+                        "Location Tagged",
+                        "Type Tagged",
+                        "No Phone",
+                        "Inactive Admin",
+                        "Unapproved Admin",
+                        "Employee Ada",
+                        "Agent Ada",
+                        "AI Agent",
+                    ):
+                        self.assertNotIn(excluded_name, joined)
+        self.assertIn("General pool skip user=user-nophone reason=no_phone", "\n".join(logs.output))
+        self.assertEqual(unassign.call_count, 2)
+        assign_team.assert_not_called()
+        db.close.assert_not_called()
+
+    def test_non_handover_callers_still_include_tagged_admins(self):
+        """below_threshold, intent_incompatible, out-of-scope, admin-only, and the winner copy stay on all active admins."""
+        rows = [
+            _member(
+                id="loc",
+                full_name="Location Tagged",
+                email="loc@example.com",
+                phone_number="+60191110001",
+                assigned_locations=["Bentong"],
+            ),
+            _member(
+                id="typ",
+                full_name="Type Tagged",
+                email="typ@example.com",
+                phone_number="+60192220002",
+                assigned_property_types=["Rental"],
+            ),
+            _member(id="open", full_name="Open Admin", email="open@example.com", phone_number="+60193330003"),
+            _member(id="bot", full_name="AI Agent", email="ai-agent@example.com", phone_number="+60197770007"),
+        ]
+        db = _db(rows)
+        templates = []
+        service = _alert_service(templates)
+        all_admins = [item["phone"] for item in service.get_admin_recipients(db=db)]
+        self.assertEqual(all_admins, [
+            "+601165144931",
+            "+60191110001",
+            "+60192220002",
+            "+60193330003",
+            "+60197770007",
+            "+14709202239",
+        ])
+
+        def sent():
+            phones = [item["to_phone"] for item in templates]
+            templates.clear()
+            return phones
+
+        alert = service._alert_admins_no_specialist(
+            conversation_id=9101,
+            reason="below_threshold",
+            score=0,
+            db=db,
+            customer_name="Nick",
+            customer_phone="+601200000330",
+            intent="BUYER",
+            location="Unknown",
+            property_type="Shop",
+            budget="Not Specified",
+            conversation_summary="No specialist",
+            cw_link="",
+            inbox_id=1,
+            template_phone_number_id="",
+        )
+        self.assertEqual(alert["routed_to"], all_admins)
+        self.assertEqual(sent(), all_admins)
+        self.assertFalse(alert.get("alert_suppressed"))
+
+        rental_only = {
+            "name": "Rental Agent",
+            "phone_number": "+60120000088",
+            "email": "rent@example.com",
+            "assigned_locations": ["Bentong"],
+            "assigned_property_types": ["Rental"],
+        }
+        service.get_active_agents_func = lambda: [rental_only]
+        incompatible = service.dispatch(
+            conversation_id=9102,
+            customer_name="Nick",
+            customer_phone="+601200000330",
+            intent="BUYER",
+            location="Bentong",
+            property_type="Residential",
+            budget="RM 400,000",
+            conversation_summary="Buyer, not a tenant.",
+            db=db,
+        )
+        self.assertEqual(incompatible["status"], "intent_incompatible")
+        self.assertEqual(incompatible["routed_to"], all_admins)
+        self.assertNotIn("+60120000088", incompatible["routed_to"])
+        self.assertEqual(sent(), all_admins)
+
+        service.get_active_agents_func = lambda: []
+        out_of_scope = service.dispatch(
+            conversation_id=9103,
+            customer_name="Job Seeker",
+            customer_phone="+601200000330",
+            intent="OUT_OF_SCOPE",
+            location="N/A",
+            property_type="N/A",
+            budget="N/A",
+            conversation_summary="Asked for a job.",
+            db=db,
+        )
+        self.assertEqual(out_of_scope["routed_to"], all_admins)
+        self.assertEqual(sent(), all_admins)
+
+        admin_only = service.dispatch(
+            conversation_id=9104,
+            customer_name="Simulation",
+            customer_phone="N/A (Admin Simulation)",
+            intent="BUYER",
+            location="Bentong",
+            property_type="Land",
+            budget="Not Specified",
+            conversation_summary="Admin-only simulation.",
+            admin_only=True,
+            db=db,
+        )
+        self.assertEqual(admin_only["routed_to"], all_admins)
+        self.assertEqual(sent(), all_admins)
+
+        specialist = {
+            "name": "Sale Agent",
+            "phone_number": "+60120000077",
+            "email": "sale.agent@example.com",
+            "assigned_locations": ["Bentong"],
+            "assigned_property_types": ["Land / Agriculture"],
+        }
+        service.get_active_agents_func = lambda: [specialist]
+        winner = service.dispatch(
+            conversation_id=9105,
+            customer_name="Mr. Wong",
+            customer_phone="+60179998888",
+            intent="BUYER",
+            location="Bentong",
+            property_type="Land / Agriculture",
+            budget="RM 800,000",
+            conversation_summary="Agricultural land in Bentong.",
+            db=db,
+        )
+        self.assertEqual(winner["status"], "success")
+        self.assertEqual(winner["routed_to"], ["+60120000077"] + all_admins)
+        self.assertEqual(sent(), ["+60120000077"] + all_admins)
 
 
 if __name__ == "__main__":
