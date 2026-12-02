@@ -1,21 +1,51 @@
-"""Shared assignee step for photo no-match and undeliverable sends.
+"""Shared notify step for photo no-match and undeliverable sends.
 
-Both callers use ``resolve_general_handover_assignees``. An empty result keeps
-the existing admin-alert path and leaves the conversation open and unassigned.
+Both callers use ``resolve_general_pool``. Every qualifying admin is notified
+on the existing admin-alert template. A Chatwoot conversation has one
+assignee, so nobody from the pool is assigned individually. When
+``CHATWOOT_ADMIN_TEAM_ID`` is set, the conversation is assigned to that team.
+When it is unset, the assignee is cleared. Specialist score, tie, and
+intent_incompatible routing does not come through here.
 """
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
-from app.services.chatwoot import unassign_agent
-from app.services.general_assignee import resolve_general_pool
+from app.services.chatwoot import assign_team, unassign_agent
+from app.services.general_assignee import (
+    is_general_pool_member,
+    notification_recipients,
+    resolve_general_pool,
+)
 from app.services.lead_handover import LeadHandoverService, admin_alert_should_suppress
 
 logger = logging.getLogger(__name__)
 
 NO_GENERAL_ASSIGNEE = "No general assignee was found."
+NO_POOL_MEMBER_NOTE = "no pool member"
 UNASSIGNED_OK = "The conversation stays open and is unassigned."
 UNASSIGNED_FAILED = "Unassign failed; the previous assignee is unchanged."
+
+
+def configured_admin_team_id() -> Optional[int]:
+    """Chatwoot team for the admin pool. Unset, blank, or non-numeric means none.
+
+    Compose is not changed here. Set ``CHATWOOT_ADMIN_TEAM_ID`` on the API
+    and worker when Ops has created the team. Until then the assignee is cleared.
+    """
+    raw = (os.getenv("CHATWOOT_ADMIN_TEAM_ID") or "").strip()
+    if not raw:
+        return None
+    try:
+        team_id = int(raw)
+    except ValueError:
+        logger.warning("CHATWOOT_ADMIN_TEAM_ID is not an integer (%s). Team assign skipped.", raw)
+        return None
+    if team_id <= 0:
+        logger.warning("CHATWOOT_ADMIN_TEAM_ID must be a positive id. Team assign skipped.")
+        return None
+    return team_id
 
 
 def image_data_urls(messages) -> list:
@@ -61,23 +91,6 @@ def _clear_assignee(conversation_id: int) -> bool:
         return False
 
 
-def _email(user: Any) -> str:
-    if isinstance(user, dict):
-        return str(user.get("email") or "").strip()
-    return str(getattr(user, "email", "") or "").strip()
-
-
-def _name(user: Any) -> str:
-    if isinstance(user, dict):
-        return str(user.get("full_name") or user.get("name") or user.get("email") or "Agent")
-    return str(
-        getattr(user, "full_name", None)
-        or getattr(user, "name", None)
-        or getattr(user, "email", None)
-        or "Agent"
-    )
-
-
 def handover_without_specialist(
     conversation_id: int,
     *,
@@ -100,7 +113,7 @@ def handover_without_specialist(
     handover_active: bool = False,
     alert_already_sent: bool = False,
 ) -> Dict[str, Any]:
-    """Assign general employees, or alert admins and clear the Chatwoot assignee."""
+    """Notify every qualifying admin. Assign a team only when one is configured."""
     service = service or LeadHandoverService()
     note = with_photo_links(note, photo_urls)
     duplicate_alert = skip_admin_alert or admin_alert_should_suppress(
@@ -132,56 +145,48 @@ def handover_without_specialist(
     lookup_error = None
     if assignees is None:
         pool = resolve_general_pool()
-        chosen = list(pool.get("users") or [])
+        raw_members = list(pool.get("users") or [])
         lookup_error = pool.get("error")
     else:
-        chosen = list(assignees)
-    assigned = []
-    for user in chosen:
-        email = _email(user)
-        if not email or not conversation_id:
-            continue
-        if service._assign_verified(conversation_id, {"email": email, "name": _name(user)}):
-            assigned.append({"email": email, "name": _name(user)})
+        raw_members = list(assignees)
+    qualifying = [] if lookup_error else [user for user in raw_members if is_general_pool_member(user)]
+    recipients = notification_recipients(qualifying) if qualifying else []
+    pool_empty = lookup_error is None and not qualifying
 
-    if assigned:
-        names = ", ".join(item["name"] for item in assigned)
-        body = f"{note}\nAssigned to {names}.".strip()
-        if conversation_id:
-            try:
-                service.send_private_note_func(conversation_id, body)
-            except Exception as exc:
-                logger.warning("Could not post assignment note: %s", exc)
-            try:
-                service.update_status_func(conversation_id, "open")
-            except Exception as exc:
-                logger.warning("Could not leave conversation open: %s", exc)
-        return {
-            "assignment_verified": True,
-            "assigned_agents": assigned,
-            "admin_alert": False,
-            "unassigned": False,
-            "reason": reason,
-        }
+    team_id = configured_admin_team_id()
+    team_assigned = False
+    cleared = False
+    if team_id and conversation_id:
+        try:
+            team_assigned = bool(assign_team(conversation_id, team_id))
+        except Exception as exc:
+            logger.warning("Could not assign conversation %s to team %s: %s", conversation_id, team_id, exc)
+            team_assigned = False
+    if not team_assigned:
+        cleared = _clear_assignee(conversation_id)
 
-    cleared = _clear_assignee(conversation_id)
     if lookup_error:
         lead = f"General pool lookup failed ({lookup_error})."
-    elif not chosen:
-        lead = NO_GENERAL_ASSIGNEE
+        tail = UNASSIGNED_OK if cleared else UNASSIGNED_FAILED
+        body = f"{note}\n{lead} {tail}".strip()
+    elif pool_empty:
+        tail = UNASSIGNED_OK if cleared else UNASSIGNED_FAILED
+        body = f"{note}\n{NO_GENERAL_ASSIGNEE} {tail}".strip()
+    elif recipients:
+        names = ", ".join(item["name"] for item in recipients)
+        body = f"{note}\nNotified: {names}.".strip()
     else:
-        names = ", ".join(_name(user) for user in chosen)
-        lead = (
-            f"General pool members were found ({names}) but Chatwoot did not "
-            "accept the assignment."
-        )
-    tail = UNASSIGNED_OK if cleared else UNASSIGNED_FAILED
-    body = f"{note}\n{lead} {tail}".strip()
+        body = f"{note}\nNo pool admin has a phone on file.".strip()
     if conversation_id:
         try:
             service.send_private_note_func(conversation_id, body)
         except Exception as exc:
-            logger.warning("Could not post unassigned handover note: %s", exc)
+            logger.warning("Could not post handover note: %s", exc)
+        if pool_empty:
+            try:
+                service.send_private_note_func(conversation_id, NO_POOL_MEMBER_NOTE)
+            except Exception as exc:
+                logger.warning("Could not post empty-pool note: %s", exc)
     alert = {}
     try:
         told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
@@ -203,6 +208,7 @@ def handover_without_specialist(
             customer_told_unit_check=told_check,
             handover_active=handover_active,
             alert_already_sent=alert_already_sent,
+            additional_recipients=recipients,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)
@@ -219,6 +225,9 @@ def handover_without_specialist(
         "admin_alert": not suppressed and not (alert or {}).get("error"),
         "alert_suppressed": suppressed,
         "unassigned": cleared,
+        "team_assigned": team_assigned,
+        "team_id": team_id if team_assigned else None,
+        "notified": [item["name"] for item in recipients],
         "reason": reason,
         "alert": alert,
     }

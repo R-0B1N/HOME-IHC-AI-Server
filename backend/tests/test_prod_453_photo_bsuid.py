@@ -257,27 +257,38 @@ class PhotoNoMatchTests(unittest.TestCase):
         notes.clear()
         templates.clear()
         with patch("app.services.handover_assignee.resolve_general_pool", return_value={"users": [
-            {"email": "general@example.com", "full_name": "General Agent"},
+            {
+                "id": "ada",
+                "is_active": True,
+                "is_approved": True,
+                "role": "admin",
+                "full_name": "Ada Admin",
+                "email": "ada@example.com",
+                "phone_number": "+60198887777",
+                "assigned_locations": [],
+                "assigned_property_types": [],
+            },
         ], "error": None}), \
-             patch("app.services.handover_assignee.unassign_agent") as unassign_again, \
+             patch.dict(os.environ, {"CHATWOOT_ADMIN_TEAM_ID": ""}, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent", return_value=True) as unassign_again, \
              patch("app.services.lead_handover.send_private_note", side_effect=_note), \
              patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template), \
              patch("app.services.lead_handover.assign_agent", side_effect=_assign), \
-             patch("app.services.lead_handover.get_agent_id_by_email", return_value=44), \
              patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
-            assigned = handover_without_specialist(
+            notified = handover_without_specialist(
                 453,
                 reason="photo_no_match",
                 note="Caption-less sign photo needs an agent.",
                 inbox_id=4,
                 photo_urls=["https://inbox.example/photo.jpg"],
             )
-        self.assertTrue(assigned["assignment_verified"])
-        self.assertEqual(assigns, [44])
-        self.assertEqual(templates, [])
-        self.assertTrue(any("General Agent" in note for note in notes))
+        self.assertFalse(notified["assignment_verified"])
+        self.assertTrue(notified["unassigned"])
+        self.assertEqual(assigns, [])
+        self.assertIn("+60198887777", [item["to_phone"] for item in templates])
+        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
         self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
-        unassign_again.assert_not_called()
+        unassign_again.assert_called_once_with(453)
 
     def test_labels_include_photo_needs_agent_and_tenant_without_muting(self):
         customer = MagicMock()
@@ -471,17 +482,30 @@ class UndeliverableTests(unittest.TestCase):
              patch("app.services.chatwoot.get_conversation_details", return_value={"labels": []}), \
              patch("app.services.chatwoot.apply_label"), \
              patch("app.services.handover_assignee.resolve_general_pool", return_value={"users": [
-                 {"email": "general@example.com", "full_name": "General Agent"},
+                 {
+                     "id": "ada",
+                     "is_active": True,
+                     "is_approved": True,
+                     "role": "admin",
+                     "full_name": "Ada Admin",
+                     "email": "ada@example.com",
+                     "phone_number": "+60198887777",
+                     "assigned_locations": [],
+                     "assigned_property_types": [],
+                 },
              ], "error": None}), \
+             patch.dict(os.environ, {"CHATWOOT_ADMIN_TEAM_ID": ""}, clear=False), \
+             patch("app.services.handover_assignee.unassign_agent", return_value=True), \
              patch("app.services.lead_handover.send_private_note"), \
              patch("app.services.lead_handover.send_whatsapp_template") as template, \
              patch("app.services.lead_handover.assign_agent", return_value=True) as assign, \
-             patch("app.services.lead_handover.get_agent_id_by_email", return_value=44), \
              patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
             result = handle_message_updated(self._payload())
-        self.assertTrue(result["assignment_verified"])
-        assign.assert_called_once()
-        template.assert_not_called()
+        self.assertFalse(result["assignment_verified"])
+        self.assertTrue(result["unassigned"])
+        self.assertIn("Ada Admin", result["notified"])
+        assign.assert_not_called()
+        template.assert_called()
 
 
 class BsuidIdentityTests(unittest.TestCase):
