@@ -1,11 +1,13 @@
 """Shared notify step for photo no-match and undeliverable sends.
 
 Both callers use ``resolve_general_pool``. Every qualifying admin is notified
-on the existing admin-alert template. A Chatwoot conversation has one
-assignee, so nobody from the pool is assigned individually. When
-``CHATWOOT_ADMIN_TEAM_ID`` is set, the conversation is assigned to that team.
-When it is unset, the assignee is cleared. Specialist score, tie, and
-intent_incompatible routing does not come through here.
+on the existing admin-alert template, together with Irene and the fallback
+number. Tagged admins are not added: this path calls the alert with
+``untagged_only=True`` instead of the all-active-admin recipient list.
+A Chatwoot conversation has one assignee, so nobody from the pool is assigned
+individually. When ``CHATWOOT_ADMIN_TEAM_ID`` is set, the conversation is
+assigned to that team. When it is unset, the assignee is cleared. Specialist
+score, tie, and intent_incompatible routing does not come through here.
 """
 
 import logging
@@ -112,8 +114,9 @@ def handover_without_specialist(
     customer_told_unit_check: bool = False,
     handover_active: bool = False,
     alert_already_sent: bool = False,
+    db: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Notify every qualifying admin. Assign a team only when one is configured."""
+    """Notify the untagged pool, Irene, and the fallback number."""
     service = service or LeadHandoverService()
     note = with_photo_links(note, photo_urls)
     duplicate_alert = skip_admin_alert or admin_alert_should_suppress(
@@ -144,7 +147,7 @@ def handover_without_specialist(
         }
     lookup_error = None
     if assignees is None:
-        pool = resolve_general_pool()
+        pool = resolve_general_pool(db)
         raw_members = list(pool.get("users") or [])
         lookup_error = pool.get("error")
     else:
@@ -194,7 +197,7 @@ def handover_without_specialist(
             conversation_id=conversation_id,
             reason=reason,
             score=0,
-            db=None,
+            db=db,
             customer_name=customer_name,
             customer_phone=customer_phone or "no phone",
             intent=intent or "TENANT",
@@ -209,6 +212,7 @@ def handover_without_specialist(
             handover_active=handover_active,
             alert_already_sent=alert_already_sent,
             additional_recipients=recipients,
+            untagged_only=True,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)
