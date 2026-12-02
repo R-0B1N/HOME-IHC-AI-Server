@@ -46,6 +46,13 @@ def remember_admin_alert(conversation_id) -> None:
         _ADMIN_ALERTS_SENT.add(key)
 
 
+def forget_admin_alert(conversation_id) -> None:
+    """Drop the in-process dedupe mark. A resolved handover must not suppress the next one."""
+    key = _admin_alert_key(conversation_id)
+    if key is not None:
+        _ADMIN_ALERTS_SENT.discard(key)
+
+
 def admin_alert_recorded(conversation_id) -> bool:
     key = _admin_alert_key(conversation_id)
     return key is not None and key in _ADMIN_ALERTS_SENT

@@ -86,6 +86,13 @@ PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
 
 
+def cap_unmatched_sign_temperature(lead_temp: str, photo_no_match: bool) -> str:
+    """An unmatched sign stays Warm. A filled name plus town must not make it Hot."""
+    if photo_no_match and str(lead_temp or "").lower() == "hot":
+        return "Warm"
+    return lead_temp
+
+
 def photo_admin_alert_skipped(alerted_at, handover_in_place, now=None) -> bool:
     """Skip a second admin template only when the last alert is recent and the handover stuck.
 
@@ -1332,6 +1339,9 @@ class ConversationQueueProcessor:
                         lead_temp = "Hot"
                     # Pause and the public name wait until assign_agent succeeds.
                     # A sign with no specialist stays Warm and is not muted.
+                    # Completeness can still score Hot when "renter" misses the
+                    # tenant key list and falls back to name/location/type.
+                    lead_temp = cap_unmatched_sign_temperature(lead_temp, photo_no_match)
                     session["handover_requested"] = reason or (
                         "photo_no_match" if photo_no_match else (
                             "explicit_human" if user_wants_immediate_human else "viewing"
@@ -1775,6 +1785,61 @@ class ConversationQueueProcessor:
             )
             apply_label(conversation_id, labels_to_apply)
 
+    def release_reopened_photo_handover(
+        self,
+        conversation_id: int,
+        customer: Any,
+        phone_number: str,
+        messages: List[Dict[str, Any]],
+    ) -> bool:
+        """Drop a photo handover that was resolved before this inbound message.
+
+        The status webhook clears it at resolve time. This heals a flag that
+        was still set because the resolve happened before this code was deployed,
+        or the webhook was missed. A resolve older than the current alert does
+        not count, so a second photo in the same open handover stays deduped.
+        """
+        from app.services.handover_lifecycle import (
+            clear_photo_handover_for_conversation,
+            handover_flags_present,
+            reopened_handover_should_clear,
+        )
+
+        session = {}
+        try:
+            session = SessionManager.get_session(phone_number) or {}
+        except Exception as exc:
+            logger.warning("Could not read session before reopen check: %s", exc)
+            session = {}
+        meta = getattr(customer, "metadata_json", None) or {}
+        if not (handover_flags_present(session) or handover_flags_present(meta if isinstance(meta, dict) else {})):
+            return False
+        alerted = (
+            (session or {}).get("photo_agent_alerted_at")
+            or (session or {}).get("admin_alert_sent_at")
+            or (meta.get("photo_agent_alerted_at") if isinstance(meta, dict) else None)
+            or (meta.get("admin_alert_sent_at") if isinstance(meta, dict) else None)
+        )
+        if not reopened_handover_should_clear(messages, alerted):
+            try:
+                history = get_conversation_messages(conversation_id)
+            except Exception as exc:
+                logger.warning("Could not read history for conv %s: %s", conversation_id, exc)
+                history = []
+            if not reopened_handover_should_clear(history, alerted):
+                return False
+        try:
+            clear_photo_handover_for_conversation(
+                conversation_id,
+                phone_number=phone_number,
+                reason="reopened",
+                customer=customer,
+            )
+        except Exception as exc:
+            logger.warning("Could not clear reopened photo handover conv=%s: %s", conversation_id, exc)
+            return False
+        return True
+
     def process(self, conversation_id: int, task_scheduled_time: float) -> Dict[str, Any]:
         """
         Orchestrates full processing pipeline for batched messages in a conversation.
@@ -1834,6 +1899,10 @@ class ConversationQueueProcessor:
             except Exception:
                 pass
             return {"status": "skipped", "reason": "bypass_ai is true"}
+
+        self.release_reopened_photo_handover(
+            conversation_id, customer, phone_number, messages
+        )
 
         # 6. RBAC Context Building & Semantic Turn Intent
         (

@@ -20,11 +20,22 @@ from app.services.agent_logic import (
 from app.services.conversation_processor import (
     ConversationQueueProcessor,
     build_photo_handover_note,
+    cap_unmatched_sign_temperature,
     photo_admin_alert_skipped,
 )
 from app.services.db_services import extract_phone_candidates, note_phone_runs, resolve_sign_contact
 from app.services.handover_assignee import handover_without_specialist, image_data_urls
-from app.services.lead_handover import LeadHandoverService, clear_admin_alert_dedupe
+from app.services.handover_lifecycle import (
+    clear_photo_handover_state,
+    handle_status_changed,
+    reopened_handover_should_clear,
+)
+from app.services.lead_handover import (
+    LeadHandoverService,
+    admin_alert_recorded,
+    clear_admin_alert_dedupe,
+    remember_admin_alert,
+)
 from app.services.llm import append_photo_description
 from app.services.role_contract import filter_unearned_followup, sanitize_unverified_reply
 from app.services.system_prompts import (
@@ -852,6 +863,208 @@ class PhotoPlusSeparateQuestionTests(unittest.TestCase):
         self.assertIn("Hi, any land for sale in Bentong?", note)
         self.assertNotIn("..", note)
         self.assertIn("reason=agent_phone_only.", note)
+
+
+class ResolveReopenHandoverTests(unittest.TestCase):
+    def _empty_pool(self):
+        return [
+            patch("app.services.handover_assignee.resolve_general_pool", return_value={"users": [], "error": None}),
+            patch("app.services.handover_assignee.unassign_agent", return_value=True),
+            patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}),
+            patch("app.services.lead_handover.send_private_note"),
+            patch("app.services.lead_handover.send_whatsapp_template", return_value={"messages": [{"id": "wamid.reopen"}]}),
+        ]
+
+    def test_resolve_clears_flags_and_the_next_photo_alerts_once(self):
+        clear_admin_alert_dedupe()
+        remember_admin_alert(330)
+        session = {
+            "photo_no_match": True,
+            "photo_agent_alerted_at": "2026-12-02T04:00:00+00:00",
+            "admin_alert_sent_at": "2026-12-02T04:00:00+00:00",
+            "photo_handover_in_place": True,
+            "handover_requested": "photo_no_match",
+            "customer_told_unit_check": True,
+            "collected_data": {"name": "Nick"},
+        }
+        metadata = dict(session)
+        written = {}
+
+        def _save_meta(cleaned):
+            written["metadata"] = cleaned
+
+        def _read_labels():
+            return ["tenant", "photo-needs-agent", "handover_initiated", "hot"]
+
+        cleared = clear_photo_handover_state(
+            330,
+            phone_number="+60126761818",
+            session=session,
+            metadata=metadata,
+            save_metadata=_save_meta,
+            read_labels=_read_labels,
+            write_labels=lambda kept: written.setdefault("labels", kept),
+            reason="resolved",
+        )
+        self.assertTrue(cleared["cleared"])
+        self.assertFalse(session.get("photo_no_match"))
+        self.assertIsNone(session.get("photo_agent_alerted_at"))
+        self.assertIsNone(session.get("admin_alert_sent_at"))
+        self.assertNotEqual(session.get("handover_requested"), "photo_no_match")
+        self.assertNotIn("photo_no_match", written["metadata"])
+        self.assertNotIn("photo_agent_alerted_at", written["metadata"])
+        self.assertNotIn("admin_alert_sent_at", written["metadata"])
+        self.assertEqual(written["labels"], ["tenant", "hot"])
+        self.assertFalse(admin_alert_recorded(330))
+
+        patches = self._empty_pool()
+        for item in patches:
+            item.start()
+        try:
+            fresh = handover_without_specialist(
+                330,
+                reason="photo_no_match",
+                note="Caption-less sign photo needs an agent. reason=no_candidate.",
+                customer_told_unit_check=True,
+                handover_active=False,
+                alert_already_sent=False,
+            )
+            again = handover_without_specialist(
+                330,
+                reason="photo_no_match",
+                note="Caption-less sign photo needs an agent. reason=no_candidate.",
+                customer_told_unit_check=True,
+                handover_active=True,
+                alert_already_sent=True,
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        self.assertTrue(fresh["admin_alert"])
+        self.assertTrue(fresh["unassigned"])
+        self.assertFalse(fresh.get("alert_suppressed"))
+        self.assertTrue(again.get("alert_skipped"))
+        self.assertFalse(again["admin_alert"])
+        self.assertFalse(again["unassigned"])
+
+    def test_template_is_sent_once_across_reopen_then_deduped(self):
+        clear_admin_alert_dedupe()
+        templates = []
+        unassigns = []
+
+        def _template(**kwargs):
+            templates.append(kwargs)
+            return {"messages": [{"id": "wamid.once"}]}
+
+        def _unassign(conversation_id):
+            unassigns.append(conversation_id)
+            return True
+
+        patches = [
+            patch("app.services.handover_assignee.resolve_general_pool", return_value={"users": [], "error": None}),
+            patch("app.services.handover_assignee.unassign_agent", side_effect=_unassign),
+            patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}),
+            patch("app.services.lead_handover.send_private_note"),
+            patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            fresh = handover_without_specialist(
+                330,
+                reason="photo_no_match",
+                note="Fresh sign after reopen.",
+                handover_active=False,
+                alert_already_sent=False,
+                customer_told_unit_check=True,
+            )
+            duplicate = handover_without_specialist(
+                330,
+                reason="photo_no_match",
+                note="Second sign while the handover is still open.",
+                handover_active=True,
+                alert_already_sent=True,
+                customer_told_unit_check=True,
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        self.assertTrue(fresh["unassigned"])
+        self.assertEqual(unassigns, [330])
+        sent_once = len(templates)
+        self.assertGreaterEqual(sent_once, 1)
+        self.assertTrue(duplicate.get("alert_skipped"))
+        self.assertFalse(duplicate["admin_alert"])
+        self.assertEqual(len(templates), sent_once)
+        self.assertEqual(len(unassigns), 1)
+
+    def test_older_resolve_does_not_clear_an_open_handover(self):
+        alerted = "2026-12-02T04:40:00+00:00"
+        older = [{
+            "content": "Conversation was marked resolved by AI Agent",
+            "created_at": datetime.datetime(2026, 12, 2, 4, 0, tzinfo=datetime.timezone.utc).timestamp(),
+        }]
+        newer = [{
+            "content": "Conversation was marked resolved by AI Agent",
+            "created_at": datetime.datetime(2026, 12, 2, 4, 41, tzinfo=datetime.timezone.utc).timestamp(),
+        }]
+        self.assertFalse(reopened_handover_should_clear(older, alerted))
+        self.assertTrue(reopened_handover_should_clear(newer, alerted))
+        self.assertTrue(reopened_handover_should_clear(
+            [{"conversation": {"status": "resolved"}, "content": "hi"}],
+            alerted,
+        ))
+
+    def test_reopen_detector_clears_only_when_resolve_is_newer(self):
+        processor = ConversationQueueProcessor(redis_client=MagicMock(), session_factory=lambda: MagicMock())
+        customer = MagicMock()
+        customer.metadata_json = {
+            "photo_no_match": True,
+            "photo_agent_alerted_at": "2026-12-02T04:40:00+00:00",
+            "admin_alert_sent_at": "2026-12-02T04:40:00+00:00",
+        }
+        session = {
+            "photo_no_match": True,
+            "photo_agent_alerted_at": "2026-12-02T04:40:00+00:00",
+            "admin_alert_sent_at": "2026-12-02T04:40:00+00:00",
+        }
+        newer = [{
+            "content": "Conversation was marked resolved by AI Agent",
+            "created_at": datetime.datetime(2026, 12, 2, 4, 41, tzinfo=datetime.timezone.utc).timestamp(),
+        }]
+        with patch("app.services.conversation_processor.SessionManager.get_session", return_value=dict(session)), \
+             patch("app.services.conversation_processor.get_conversation_messages", return_value=newer), \
+             patch("app.services.handover_lifecycle.clear_photo_handover_for_conversation") as clear:
+            self.assertTrue(processor.release_reopened_photo_handover(330, customer, "+60126761818", []))
+        clear.assert_called_once()
+        self.assertEqual(clear.call_args.kwargs["reason"], "reopened")
+
+        with patch("app.services.conversation_processor.SessionManager.get_session", return_value=dict(session)), \
+             patch("app.services.conversation_processor.get_conversation_messages", return_value=[]), \
+             patch("app.services.handover_lifecycle.clear_photo_handover_for_conversation") as clear:
+            self.assertFalse(processor.release_reopened_photo_handover(330, customer, "+60126761818", []))
+        clear.assert_not_called()
+
+    def test_status_webhook_clears_a_resolved_conversation(self):
+        payload = {
+            "event": "conversation_status_changed",
+            "id": 330,
+            "status": "resolved",
+            "meta": {"sender": {"phone_number": "+60126761818"}},
+        }
+        with patch("app.services.handover_lifecycle.clear_photo_handover_for_conversation") as clear:
+            result = handle_status_changed(payload)
+        self.assertEqual(result["status"], "handover_cleared")
+        clear.assert_called_once()
+        self.assertEqual(clear.call_args.args[0], 330)
+        self.assertEqual(clear.call_args.kwargs["reason"], "resolved")
+        ignored = handle_status_changed({"id": 330, "status": "open"})
+        self.assertEqual(ignored["status"], "ignored")
+
+    def test_unmatched_sign_temperature_stays_warm(self):
+        self.assertEqual(cap_unmatched_sign_temperature("Hot", True), "Warm")
+        self.assertEqual(cap_unmatched_sign_temperature("Warm", True), "Warm")
+        self.assertEqual(cap_unmatched_sign_temperature("Hot", False), "Hot")
 
 
 if __name__ == "__main__":
