@@ -10,6 +10,7 @@ import io
 import zipfile
 import logging
 from datetime import datetime
+from types import SimpleNamespace
 from typing import List, Dict, Any, Optional
 from xml.sax.saxutils import escape
 
@@ -232,6 +233,45 @@ class BaseExcelReportGenerator:
         return output_path
 
 
+def customer_for_report(customer, overlay=None):
+    """
+    Customer view used by the weekly tabs.
+
+    A dry-run overlay replaces category and temperature on a copied metadata
+    dict. The object passed in is not modified, so a live session cannot flush
+    the proposal.
+    """
+    if not overlay:
+        return customer
+    proposal = None
+    for conv_id in getattr(customer, "conversation_ids", None) or []:
+        proposal = overlay.get(str(conv_id))
+        if proposal:
+            break
+    if not proposal:
+        return customer
+    meta = dict(getattr(customer, "metadata_json", None) or {})
+    category = canonical_category_name(
+        proposal.get("proposed_category") or proposal.get("category") or "uncertain"
+    )
+    raw_temp = str(
+        proposal.get("proposed_temperature") or proposal.get("temperature") or "uncertain"
+    ).strip().lower()
+    meta["intent_category"] = category
+    meta["lead_temp"] = raw_temp or "uncertain"
+    return SimpleNamespace(
+        id=getattr(customer, "id", ""),
+        contact_name=getattr(customer, "contact_name", None),
+        email=getattr(customer, "email", None),
+        phone_number=getattr(customer, "phone_number", None),
+        metadata_json=meta,
+        created_at=getattr(customer, "created_at", None),
+        last_interaction=getattr(customer, "last_interaction", None),
+        updated_at=getattr(customer, "updated_at", None),
+        conversation_ids=list(getattr(customer, "conversation_ids", None) or []),
+    )
+
+
 class BuyerReportGenerator(BaseExcelReportGenerator):
     """Generates Buyer Database.xlsx reports with lead qualification and temperature attributes."""
 
@@ -273,10 +313,11 @@ class BuyerReportGenerator(BaseExcelReportGenerator):
         return row
 
     @classmethod
-    def rows_by_category(cls, db_session) -> Dict[str, List[List[Any]]]:
+    def rows_by_category(cls, db_session, overlay=None) -> Dict[str, List[List[Any]]]:
         grouped = {name: [] for name in ("buyer", "seller", "agent", "tenant", "landlord", "uncertain")}
         for customer in db_session.query(Customer).all():
-            category, row = cls.format_customer_record(customer)
+            record = customer_for_report(customer, overlay)
+            category, row = cls.format_customer_record(record)
             grouped.setdefault(category, []).append(row)
         return grouped
 
@@ -472,6 +513,89 @@ class ConsolidatedWeeklyReportGenerator:
         finally:
             if should_close:
                 db.close()
+
+    def generate_dry_run_preview(
+        self,
+        db_session,
+        overlay: Dict[str, Dict[str, str]],
+        output_path: str,
+        *,
+        batch_id: str,
+        label_change_counts: Optional[Dict[str, Any]] = None,
+        uncertain_rows: Optional[List[Dict[str, Any]]] = None,
+        samples: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Weekly tabs with proposed category and temperature applied in memory.
+
+        Writes ``output_path`` only. Does not replace the canonical weekly file
+        and does not call the WhatsApp or Chatwoot dispatchers.
+        """
+        if db_session is None:
+            raise ValueError("dry-run preview requires customers that are already loaded")
+        parent = os.path.dirname(os.path.abspath(output_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        now = datetime.now()
+        grouped = self.buyer_gen.rows_by_category(db_session, overlay=overlay)
+        summary_headers, summary_rows, metrics = self._compile_executive_metrics(grouped, now)
+        summary_rows.insert(0, [
+            "DRY RUN",
+            "DRY RUN",
+            (
+                f"DRY RUN batch {batch_id}. Proposed category and temperature are an in-memory overlay. "
+                "Nothing was written to customers, Chatwoot labels, Redis sessions, or WhatsApp."
+            ),
+        ])
+        changes = label_change_counts or {}
+        summary_rows.append([
+            "DRY RUN label adds",
+            changes.get("adds", 0),
+            "Labels the dry run would add if an apply were accepted later",
+        ])
+        summary_rows.append([
+            "DRY RUN label removes",
+            changes.get("removes", 0),
+            "Labels the dry run would remove if an apply were accepted later",
+        ])
+        for category in CUSTOMER_SHEET_ORDER:
+            for sample in (samples or {}).get(category) or []:
+                summary_rows.append([
+                    f"Sample {SHEET_TITLES[category]}",
+                    sample.get("conversation_id") or "",
+                    (
+                        f"{sample.get('contact') or ''} | {sample.get('proposed_temperature') or ''} | "
+                        f"{sample.get('reason') or ''}"
+                    ),
+                ])
+        for item in uncertain_rows or []:
+            summary_rows.append([
+                "Uncertain reason",
+                item.get("conversation_id") or "",
+                f"{item.get('contact') or ''}: {item.get('reason') or ''}",
+            ])
+        sheets_data = {
+            "Executive Summary": {"headers": summary_headers, "rows": summary_rows},
+        }
+        for key in CUSTOMER_SHEET_ORDER:
+            sheets_data[SHEET_TITLES[key]] = {
+                "headers": self.buyer_gen.headers,
+                "rows": grouped.get(key, []),
+            }
+        if "Owner" in sheets_data or "Owner Database" in sheets_data:
+            raise RuntimeError("dry-run preview must not include an Owner tab")
+        xlsx_bytes = OpenXmlSpreadsheetBuilder.build(sheets_data)
+        with open(output_path, "wb") as handle:
+            handle.write(xlsx_bytes)
+        result = {
+            "file_path": output_path,
+            "filename": os.path.basename(output_path),
+            "dry_run": True,
+            "batch_id": str(batch_id),
+            "date_str": now.strftime("%Y%m%d"),
+        }
+        result.update(metrics)
+        return result
 
     @staticmethod
     def _compile_executive_metrics(grouped: Dict[str, List[List[Any]]], timestamp: datetime):
