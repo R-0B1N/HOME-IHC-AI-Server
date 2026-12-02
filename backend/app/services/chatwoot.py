@@ -1049,27 +1049,42 @@ def assign_agent(conversation_id: int, agent_id: int):
         logger.error(f"Failed to assign agent to Chatwoot conversation: {e}")
         return False
 
-def get_agent_id_by_email(email: str) -> int:
+def get_chatwoot_agent_by_email(email: str):
+    """Chatwoot agent record for this email, or None.
+
+    Same request and exact email match as ``get_agent_id_by_email``. The
+    record includes ``id`` and ``name`` so the general pool can skip the bot
+    account and anyone with no Chatwoot agent.
     """
-    Fetches the agent ID by email.
-    """
+    if not email:
+        return None
     url = f"{CHATWOOT_BASE_URL}/api/v1/accounts/{CHATWOOT_ACCOUNT_ID}/agents"
     headers = {
         "api_access_token": CHATWOOT_API_TOKEN,
         "Content-Type": "application/json"
     }
-    
+
     try:
         response = requests.get(url, headers=headers)
         response.raise_for_status()
         agents = response.json()
         for agent in agents:
-            if agent.get("email") == email:
-                return agent.get("id")
+            if isinstance(agent, dict) and agent.get("email") == email:
+                return agent
         return None
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to get agents from Chatwoot: {e}")
         return None
+
+
+def get_agent_id_by_email(email: str) -> int:
+    """
+    Fetches the agent ID by email.
+    """
+    agent = get_chatwoot_agent_by_email(email)
+    if not agent:
+        return None
+    return agent.get("id")
 
 def get_all_contacts(page: int = 1) -> list:
     """

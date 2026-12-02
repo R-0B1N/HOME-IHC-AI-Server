@@ -1,7 +1,10 @@
 """Shared assignee step for photo no-match and undeliverable sends.
 
-Both callers use ``resolve_general_handover_assignees``. An empty result keeps
-the existing admin-alert path and leaves the conversation open and unassigned.
+Both callers use ``resolve_general_pool``. The pool is one untagged admin
+(see ``general_assignee``). An empty result keeps the existing admin-alert
+path, posts a short private note, and leaves the conversation open and
+unassigned. Specialist score, tie, and intent_incompatible routing does not
+come through here.
 """
 
 import logging
@@ -14,6 +17,7 @@ from app.services.lead_handover import LeadHandoverService, admin_alert_should_s
 logger = logging.getLogger(__name__)
 
 NO_GENERAL_ASSIGNEE = "No general assignee was found."
+NO_POOL_MEMBER_NOTE = "no pool member"
 UNASSIGNED_OK = "The conversation stays open and is unassigned."
 UNASSIGNED_FAILED = "Unassign failed; the previous assignee is unchanged."
 
@@ -100,7 +104,7 @@ def handover_without_specialist(
     handover_active: bool = False,
     alert_already_sent: bool = False,
 ) -> Dict[str, Any]:
-    """Assign general employees, or alert admins and clear the Chatwoot assignee."""
+    """Assign the selected pool admin, or alert admins and clear the assignee."""
     service = service or LeadHandoverService()
     note = with_photo_links(note, photo_urls)
     duplicate_alert = skip_admin_alert or admin_alert_should_suppress(
@@ -165,6 +169,7 @@ def handover_without_specialist(
         }
 
     cleared = _clear_assignee(conversation_id)
+    pool_empty = lookup_error is None and not chosen
     if lookup_error:
         lead = f"General pool lookup failed ({lookup_error})."
     elif not chosen:
@@ -182,6 +187,11 @@ def handover_without_specialist(
             service.send_private_note_func(conversation_id, body)
         except Exception as exc:
             logger.warning("Could not post unassigned handover note: %s", exc)
+        if pool_empty:
+            try:
+                service.send_private_note_func(conversation_id, NO_POOL_MEMBER_NOTE)
+            except Exception as exc:
+                logger.warning("Could not post empty-pool note: %s", exc)
     alert = {}
     try:
         told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
