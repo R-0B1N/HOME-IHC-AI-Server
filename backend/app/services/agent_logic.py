@@ -694,9 +694,38 @@ _SIGN_FOLLOWUP = {
 }
 
 _PHOTO_ALREADY_WITH_TEAM = {
-    "zh": "照片已经在团队这里了。",
-    "ms": "Gambar itu sudah bersama pasukan kami.",
-    "en": "The photo is already with the team.",
+    "zh": "谢谢，我们已经收到你的照片，团队正在查看。",
+    "ms": "Terima kasih, kami sudah menerima gambar anda dan pasukan kami sedang melihatnya.",
+    "en": "Thanks, we've received your photo and the team is already looking into it.",
+}
+
+_LOW_SIGNAL_TOKENS = {
+    "hi", "hello", "hey", "hai", "halo", "yo", "hii", "hiii", "there",
+    "good", "morning", "afternoon", "evening", "day",
+    "selamat", "pagi", "petang", "malam", "tengahari", "sejahtera",
+    "ok", "okay", "k", "kk", "noted", "thanks", "thank", "you", "tq", "ty",
+    "terima", "kasih", "baik", "okey", "alright",
+}
+_LOW_SIGNAL_CJK = {
+    "你好", "您好", "嗨", "早上好", "早安", "午安", "晚安",
+    "谢谢", "謝謝", "好的", "好", "嗯", "哦",
+}
+_NOT_LOW_SIGNAL = re.compile(
+    r"land|house|rent|sale|shop|price|unit|photo|picture|property|available|budget|"
+    r"tanah|rumah|sewa|jual|kedai|harga|gambar|papan|"
+    r"土地|房子|租金|出售|出租|店|价格|照片|单位|多少|怎么",
+    re.IGNORECASE,
+)
+_PHOTO_STATUS_ASK = re.compile(
+    r"\b(?:photo|picture|pic|image|sign|banner|unit)\b|"
+    r"gambar|papan|tanda|照片|图片|招牌|这间|这个单位|"
+    r"any update|有消息|update",
+    re.IGNORECASE,
+)
+_ONGOING_FALLBACK = {
+    "zh": "你好！如果还需要什么，我在这里帮你。",
+    "ms": "Hai! Saya di sini jika anda perlukan apa-apa lagi.",
+    "en": "Hi! I'm here if you need anything else.",
 }
 
 _LEADING_GREETING = re.compile(
@@ -785,13 +814,76 @@ def constrain_listing_addon(text: str) -> str:
 
 
 def photo_handover_followup_reply(language: str, own_words: str = "") -> str:
-    """Text after a photo handover: the photo is already with the team, then the canned ask."""
+    """Warm photo-status line when the customer asks about or resends the photo."""
     language = language or "en"
     ack = _PHOTO_ALREADY_WITH_TEAM.get(language, _PHOTO_ALREADY_WITH_TEAM["en"])
     note = _sign_question_note(language, own_words or "")
     if note:
         return f"{ack} {note}"
     return ack
+
+
+def is_low_signal_turn(text: str, images=None) -> bool:
+    """Greeting, thanks, or other short chatter with no property question."""
+    if images:
+        return False
+    raw = text or ""
+    lowered = raw.lower()
+    if "[photo shows:" in lowered or "[customer sent a photo" in lowered:
+        return False
+    own = strip_vision_artifacts(raw).strip()
+    if re.search(r"[?？]", own):
+        return False
+    if _NOT_LOW_SIGNAL.search(own):
+        return False
+    compact = re.sub(r"[\s!.~,，。！~]+", "", own)
+    if compact in _LOW_SIGNAL_CJK:
+        return True
+    cleaned = re.sub(r"[^\w\s]", " ", own.lower(), flags=re.UNICODE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return bool(own)
+    words = cleaned.split()
+    return bool(words) and len(words) <= 6 and all(word in _LOW_SIGNAL_TOKENS for word in words)
+
+
+def customer_asks_about_open_photo(own_words: str) -> bool:
+    """True when the customer is asking about the photo or unit already handed over."""
+    text = (own_words or "").strip()
+    if not text:
+        return False
+    if _sign_question_note("en", text):
+        return True
+    return bool(_PHOTO_STATUS_ASK.search(text))
+
+
+def _friendly_ongoing_reply(
+    language: str,
+    text: str,
+    session: dict,
+    conversation_history: str,
+    collected_data: dict,
+    customer_name: str,
+) -> str:
+    """Normal Irene reply for chatter that is not about the open photo."""
+    try:
+        analysis = generate_conversational_response(
+            text=text,
+            cached_property=(session or {}).get("interested_property"),
+            available_properties=[],
+            hybrid_properties=[],
+            memory_context=(session or {}).get("requirements_profile") or {},
+            conversation_history=conversation_history or "",
+            collected_data=dict(collected_data or {}),
+            customer_name=customer_name,
+            customer_language=language or "en",
+        )
+        reply = ((analysis or {}).get("response") or "").strip()
+        if reply:
+            return reply
+    except Exception:
+        logger.warning("Ongoing reply failed during an open photo handover", exc_info=True)
+    return _ONGOING_FALLBACK.get(language or "en", _ONGOING_FALLBACK["en"])
 
 
 def customer_sign_reply(
@@ -1359,22 +1451,48 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             "updated_session": session
         }
 
-    # Text after an unmatched-sign handover stays on that handover. No new alert,
-    # no request for the photo that is already with the team, no free LLM reply.
-    if photo_handover_is_active(session) and not _turn_has_photo(actual_text, images):
-        follow_reply = photo_handover_followup_reply(customer_lang, own_words)
-        session["customer_told_unit_check"] = True
-        session["photo_followup"] = True
-        MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
-        return {
-            "response": follow_reply,
-            "handover": False,
-            "handover_reason": None,
-            "promises_handover": False,
-            "photo_followup": True,
-            "images_to_send": [],
-            "updated_session": session,
-        }
+    # An open photo handover does not swallow later chatter. Photo status is
+    # only for a question about that photo or a resend. A greeting or a new
+    # question gets a normal reply and must not open a second lead.
+    photo_handover_was_active = photo_handover_is_active(session)
+    if photo_handover_was_active and not _turn_has_photo(actual_text, images):
+        if customer_asks_about_open_photo(own_words):
+            follow_reply = photo_handover_followup_reply(customer_lang, own_words)
+            session["customer_told_unit_check"] = True
+            session["photo_followup"] = True
+            MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
+            return {
+                "response": follow_reply,
+                "handover": False,
+                "handover_reason": None,
+                "promises_handover": False,
+                "photo_followup": True,
+                "images_to_send": [],
+                "updated_session": session,
+            }
+        if is_low_signal_turn(own_words):
+            session["photo_followup"] = True
+            session["low_signal_turn"] = True
+            reply = _friendly_ongoing_reply(
+                customer_lang,
+                own_words or actual_text,
+                session,
+                conversation_history,
+                collected_data,
+                current_user_name,
+            )
+            MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
+            return {
+                "response": reply,
+                "handover": False,
+                "handover_reason": None,
+                "promises_handover": False,
+                "photo_followup": True,
+                "low_signal_turn": True,
+                "images_to_send": [],
+                "updated_session": session,
+            }
+        session["_hold_photo_handover"] = True
 
     # 2. Dynamic Semantic Turn Classification & Step 1 / 2 Category Selection Detection BEFORE Property Matching
     title_document = is_title_document(session.get("latest_document_extract"))
@@ -2080,31 +2198,43 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if this_turn_photo_no_match:
         # The canned reply is the promise. Do not use the pre-rewrite LLM flag.
         # A separate question in the same burst still gets the normal listing answer.
+        # A photo sent while that handover is already open uses the repeat line.
         session["customer_told_unit_check"] = True
-        listing_reply = ""
-        if separate_customer_question(own_words):
-            listing_reply = listing_reply_for_customer_words(
-                own_words,
-                session=session,
-                conversation_history=conversation_history,
-                customer_name=current_user_name,
-                language=customer_lang,
-                collected_data=collected_data,
+        if photo_handover_was_active:
+            response_text = photo_handover_followup_reply(customer_lang, own_words)
+        else:
+            listing_reply = ""
+            if separate_customer_question(own_words):
+                listing_reply = listing_reply_for_customer_words(
+                    own_words,
+                    session=session,
+                    conversation_history=conversation_history,
+                    customer_name=current_user_name,
+                    language=customer_lang,
+                    collected_data=collected_data,
+                )
+            response_text = customer_sign_reply(
+                customer_lang, own_words, response_text, listing_reply=listing_reply
             )
-        response_text = customer_sign_reply(
-            customer_lang, own_words, response_text, listing_reply=listing_reply
-        )
         promises_handover = True
         handover_promised = True
 
     # Persist updated multi-intent memory and profile to Customer table
     MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
 
+    held_photo = bool(session.pop("_hold_photo_handover", None))
+    if held_photo:
+        handover = False
+        handover_reason = None
+        promises_handover = False
+        handover_promised = False
+
     return {
         "response": response_text,
         "handover": handover,
         "handover_reason": handover_reason,
         "promises_handover": bool(handover and (promises_handover or handover_promised)),
+        "photo_followup": held_photo,
         "images_to_send": images_to_send,
         "schedule_viewing": schedule_viewing,
         "viewing_property": cached_prop if schedule_viewing else None,

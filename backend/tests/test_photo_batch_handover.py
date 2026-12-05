@@ -11,10 +11,12 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from app.services.agent_logic import (
+    _PHOTO_ALREADY_WITH_TEAM,
     _SIGN_FOLLOWUP,
     _SIGN_PROMISE,
     _public_sign_reply,
     customer_sign_reply,
+    is_low_signal_turn,
     process_persona_state_machine,
 )
 from app.services.conversation_processor import (
@@ -560,7 +562,7 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
             (
                 "en",
                 "Is this unit still available? How much per month?",
-                "The photo is already with the team.",
+                "Thanks, we've received your photo and the team is already looking into it.",
                 "You asked whether this unit is available and what the monthly rent is. "
                 "I will confirm both in this chat after the team checks. "
                 "I do not have a price to share yet.",
@@ -568,7 +570,7 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
             (
                 "ms",
                 "Unit ini masih ada? Berapa sewa sebulan?",
-                "Gambar itu sudah bersama pasukan kami.",
+                "Terima kasih, kami sudah menerima gambar anda dan pasukan kami sedang melihatnya.",
                 "Anda tanya sama ada unit ini masih ada dan berapa sewa sebulan. "
                 "Saya akan sahkan kedua-duanya di sini selepas pasukan semak. "
                 "Saya belum ada harga untuk dikongsi.",
@@ -576,7 +578,7 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
             (
                 "zh",
                 "这间还在吗？每个月租金多少？",
-                "照片已经在团队这里了。",
+                "谢谢，我们已经收到你的照片，团队正在查看。",
                 "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。",
             ),
         )
@@ -632,7 +634,8 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
                 )
             )
         self.assertFalse(handover_initiated)
-        self.assertIn("The photo is already with the team.", response)
+        self.assertIn("Thanks, we've received your photo and the team is already looking into it.", response)
+        self.assertNotIn("The photo is already with the team.", response)
         self.assertIn("I do not have a price to share yet.", response)
         self.assertEqual(generate.call_count, 0)
 
@@ -1065,6 +1068,213 @@ class ResolveReopenHandoverTests(unittest.TestCase):
         self.assertEqual(cap_unmatched_sign_temperature("Hot", True), "Warm")
         self.assertEqual(cap_unmatched_sign_temperature("Warm", True), "Warm")
         self.assertEqual(cap_unmatched_sign_temperature("Hot", False), "Hot")
+
+
+class PhotoStatusWordingAndGreetingTests(unittest.TestCase):
+    def test_repeat_photo_wording_is_warm_and_the_curt_line_is_gone(self):
+        self.assertEqual(
+            _PHOTO_ALREADY_WITH_TEAM["en"],
+            "Thanks, we've received your photo and the team is already looking into it.",
+        )
+        self.assertIn("Terima kasih", _PHOTO_ALREADY_WITH_TEAM["ms"])
+        self.assertIn("谢谢", _PHOTO_ALREADY_WITH_TEAM["zh"])
+        curt = (
+            "The photo is already with the team.",
+            "Gambar itu sudah bersama pasukan kami.",
+            "照片已经在团队这里了。",
+        )
+        root = os.path.join(backend_dir, "app", "services")
+        for name in os.listdir(root):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(root, name), encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            for line in curt:
+                self.assertNotIn(line, text, name)
+        first = _SIGN_FOLLOWUP["en"]
+        self.assertIn("Thanks for the photo! I'll check this unit with our team and update you here shortly.", first)
+
+    def test_greeting_during_open_handover_is_not_the_photo_status_line(self):
+        generate = MagicMock(return_value={
+            "response": "Hello! How can I help you today?",
+            "intent": "general",
+            "extracted_data": {},
+        })
+        session = _active_photo_session()
+        session["current_agent"] = "RENTER"
+        session["collected_data"]["customer_category"] = "renter"
+        patches = [
+            patch("app.services.agent_logic.generate_conversational_response", generate),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", return_value=[]),
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.db_services._postgres_reachable", return_value=False),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            result = process_persona_state_machine(
+                phone_number="+601200000330",
+                text="HI",
+                session=session,
+                conversation_history="Assistant: Thanks for the photo!",
+                contact_name="Nick",
+                turn_intent="general",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        reply = result["response"]
+        self.assertEqual(reply, "Hello! How can I help you today?")
+        self.assertNotIn("already with the team", reply.lower())
+        self.assertNotIn("already looking", reply.lower())
+        self.assertFalse(result.get("handover"))
+        self.assertTrue(result.get("photo_followup"))
+        self.assertTrue(result.get("low_signal_turn"))
+        self.assertTrue(is_low_signal_turn("HI"))
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(result["updated_session"].get("current_agent"), "RENTER")
+
+    def test_new_question_during_open_handover_is_answered_normally(self):
+        generate = MagicMock(return_value={
+            "response": "We do have agricultural land around Bentong.",
+            "intent": "buyer",
+            "extracted_data": {},
+        })
+        patches = [
+            patch("app.services.agent_logic.classify_turn_intent", return_value="buyer_search"),
+            patch("app.services.agent_logic.generate_conversational_response", generate),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", return_value=[]),
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.db_services._postgres_reachable", return_value=False),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            result = process_persona_state_machine(
+                phone_number="+601200000330",
+                text="Any agricultural land for sale in Bentong?",
+                session=_active_photo_session(),
+                conversation_history="Assistant: Thanks for the photo!",
+                contact_name="Nick",
+                turn_intent="buyer_search",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        reply = result["response"]
+        self.assertIn("agricultural land", reply)
+        self.assertNotIn("already looking", reply.lower())
+        self.assertNotIn("already with the team", reply.lower())
+        self.assertFalse(result.get("handover"))
+        self.assertTrue(result.get("photo_followup"))
+
+    def test_resend_uses_the_repeat_line_not_the_first_photo_line(self):
+        generate = MagicMock(return_value={
+            "response": "Please call the number on the sign.",
+            "intent": "tenant",
+            "extracted_data": {},
+        })
+        patches = [
+            patch("app.services.agent_logic.classify_turn_intent", return_value="buyer_search"),
+            patch("app.services.agent_logic.generate_conversational_response", generate),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", return_value=[]),
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.db_services._postgres_reachable", return_value=False),
+        ]
+        text = "[Customer sent a photo.] [Photo shows: FOR RENT 出租 011-6830 44831]"
+        for item in patches:
+            item.start()
+        try:
+            result = process_persona_state_machine(
+                phone_number="+601200000330",
+                text=text,
+                session=_active_photo_session(),
+                conversation_history="Assistant: Thanks for the photo!",
+                images=["img"],
+                contact_name="Nick",
+                turn_intent="buyer_search",
+            )
+        finally:
+            for item in patches:
+                item.stop()
+        reply = result["response"]
+        self.assertIn(_PHOTO_ALREADY_WITH_TEAM["en"], reply)
+        self.assertNotIn("I'll check this unit", reply)
+        self.assertNotIn("already with the team", reply.lower())
+        self.assertTrue(result.get("handover"))
+
+    def test_greeting_does_not_downgrade_temperature_or_replace_labels(self):
+        customer = MagicMock()
+        customer.id = "+601200000330"
+        customer.metadata_json = {"lead_temp": "Warm", "photo_handover_in_place": True}
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = customer
+        processor = ConversationQueueProcessor(redis_client=MagicMock(), session_factory=lambda: db)
+        session = _active_photo_session()
+        session["current_agent"] = "RENTER"
+        session["collected_data"]["customer_category"] = "renter"
+        generate = MagicMock(return_value={
+            "response": "Hello! How can I help you today?",
+            "intent": "general",
+            "extracted_data": {},
+        })
+
+        class _Lock:
+            def __enter__(self):
+                return None
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("app.services.conversation_processor.SessionManager.lock_session", return_value=_Lock()), \
+             patch("app.services.conversation_processor.SessionManager.get_session", return_value=session), \
+             patch("app.services.conversation_processor.SessionManager.save_session"), \
+             patch("app.services.agent_logic.generate_conversational_response", generate), \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"), \
+             patch("app.services.agent_logic.find_matching_property", return_value=None), \
+             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.db_services._postgres_reachable", return_value=False):
+            _agent, saved, intent, response, handover, lead_temp, _images = (
+                processor.execute_persona_state_machine(
+                    phone_number="+601200000330",
+                    contact_name="Nick",
+                    role="customer",
+                    final_prompt_text="HI",
+                    conversation_history="Assistant: Thanks for the photo!",
+                    latest_doc_struct=None,
+                    turn_intent="general",
+                    combined_images=[],
+                    db_context={"role": "customer", "data": {}},
+                    is_seller_intent=False,
+                    reset_cutoff_ts=0.0,
+                    customer=customer,
+                )
+            )
+        self.assertIn("How can I help", response)
+        self.assertNotIn("already with the team", response.lower())
+        self.assertNotIn("already looking", response.lower())
+        self.assertFalse(handover)
+        self.assertEqual(lead_temp, "Warm")
+        self.assertEqual(intent, "renter")
+        self.assertEqual(saved.get("current_agent"), "RENTER")
+        with patch("app.services.conversation_processor.apply_label") as labels, \
+             patch("app.services.conversation_processor.set_priority") as priority:
+            processor.persist_state_and_labels(
+                conversation_id=330,
+                customer=customer,
+                lead_temp="Cold",
+                handover_initiated=False,
+                role="customer",
+                intent="general",
+                assignee_email=None,
+                low_signal_turn=True,
+            )
+        labels.assert_not_called()
+        priority.assert_not_called()
+        self.assertEqual(customer.metadata_json.get("lead_temp"), "Warm")
 
 
 if __name__ == "__main__":

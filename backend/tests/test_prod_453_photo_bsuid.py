@@ -286,7 +286,7 @@ class PhotoNoMatchTests(unittest.TestCase):
         self.assertTrue(notified["unassigned"])
         self.assertEqual(assigns, [])
         self.assertIn("+60198887777", [item["to_phone"] for item in templates])
-        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
+        self.assertTrue(any("Notified: Ada Admin" in note for note in notes))
         self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
         unassign_again.assert_called_once_with(453)
 
