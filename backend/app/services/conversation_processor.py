@@ -28,6 +28,7 @@ import redis
 
 from app.db.models import Customer, Order, Property, SessionLocal, User
 from app.services.agent_logic import (
+    is_low_signal_turn,
     premature_seller_hot_lead,
     process_persona_state_machine,
     restore_image_turn_reply,
@@ -91,6 +92,29 @@ logger = logging.getLogger(__name__)
 
 PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
+
+
+def _temp_rank(value: str) -> int:
+    return {"cold": 0, "warm": 1, "hot": 2}.get(str(value or "").strip().lower(), -1)
+
+
+def _canonical_temp(value: str) -> str:
+    cleaned = str(value or "").strip().lower()
+    return {"hot": "Hot", "warm": "Warm", "cold": "Cold"}.get(cleaned, str(value or ""))
+
+
+def _stored_lead_temp(session: dict, customer: Any) -> str:
+    meta = getattr(customer, "metadata_json", None) if customer is not None else None
+    if not isinstance(meta, dict):
+        meta = {}
+    for source in (
+        (session or {}).get("lead_temp"),
+        (session or {}).get("locked_lead_temp"),
+        meta.get("lead_temp"),
+    ):
+        if source:
+            return str(source)
+    return ""
 
 
 def cap_unmatched_sign_temperature(lead_temp: str, photo_no_match: bool) -> str:
@@ -1221,6 +1245,10 @@ class ConversationQueueProcessor:
             if not was_already_handed_over:
                 session["turn_intent"] = turn_intent
 
+            low_signal = is_low_signal_turn(final_prompt_text, combined_images)
+            prior_agent = session.get("current_agent")
+            prior_category = (session.get("collected_data") or {}).get("customer_category")
+
             agent_result = process_persona_state_machine(
                 phone_number,
                 final_prompt_text,
@@ -1233,6 +1261,18 @@ class ConversationQueueProcessor:
                 turn_intent=turn_intent,
             )
             session = agent_result.get("updated_session", session)
+            if low_signal and prior_agent:
+                session["current_agent"] = prior_agent
+                if prior_category is not None:
+                    session.setdefault("collected_data", {})["customer_category"] = prior_category
+            if session.pop("_hold_photo_handover", None) or agent_result.get("photo_followup"):
+                agent_result["photo_followup"] = True
+                if agent_result.get("handover_reason") != "photo_no_match":
+                    agent_result["handover"] = False
+                    agent_result["handover_reason"] = None
+                    session["handover"] = False
+            if low_signal or agent_result.get("low_signal_turn"):
+                session["low_signal_turn"] = True
 
             if was_already_handed_over or agent_result.get("post_handover_concierge"):
                 intent = str(
@@ -1397,6 +1437,13 @@ class ConversationQueueProcessor:
                     final_prompt_text,
                     language=session.get("language"),
                 )
+
+            if session.get("low_signal_turn"):
+                previous = _stored_lead_temp(session, customer)
+                if previous and _temp_rank(lead_temp) < _temp_rank(previous):
+                    lead_temp = _canonical_temp(previous)
+                if lead_temp:
+                    session["lead_temp"] = lead_temp
 
             SessionManager.save_session(phone_number, session)
 
@@ -1736,6 +1783,7 @@ class ConversationQueueProcessor:
         keep_photo_handover_labels: bool = False,
         photo_handover_in_place: bool = False,
         admin_alert_sent_at: Optional[str] = None,
+        low_signal_turn: bool = False,
     ) -> None:
         """
         Persists customer lead temperature, handover_completed/bypass_ai state, assigned agent, and applies conversation priority/labels.
@@ -1747,6 +1795,10 @@ class ConversationQueueProcessor:
                 if db_cust:
                     meta = db_cust.metadata_json.copy() if db_cust.metadata_json else {}
                     if not is_post_handover_concierge:
+                        if low_signal_turn:
+                            existing = str(meta.get("lead_temp") or "")
+                            if existing and _temp_rank(lead_temp) < _temp_rank(existing):
+                                lead_temp = _canonical_temp(existing)
                         meta["lead_temp"] = lead_temp
                     if handover_initiated and not (photo_no_match and not assignment_verified):
                         meta["bypass_ai"] = True
@@ -1785,7 +1837,7 @@ class ConversationQueueProcessor:
             finally:
                 db.close()
 
-        if is_post_handover_concierge:
+        if is_post_handover_concierge or low_signal_turn:
             return
 
         labels_to_apply = []
@@ -2171,6 +2223,7 @@ class ConversationQueueProcessor:
             ),
             photo_handover_in_place=bool(session.get("photo_handover_in_place")),
             admin_alert_sent_at=session.get("admin_alert_sent_at"),
+            low_signal_turn=bool(session.get("low_signal_turn")),
         )
 
         return {

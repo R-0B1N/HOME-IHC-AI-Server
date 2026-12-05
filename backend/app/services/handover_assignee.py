@@ -83,6 +83,24 @@ def with_photo_links(note: str, photo_urls) -> str:
     return f"{(note or '').rstrip()}\n{lines}"
 
 
+def combined_recipient_names(pool_recipients, admin_list) -> List[str]:
+    """One display list covering the pool note and the admin-alert note.
+
+    Names are kept in pool order, then alert order. The same display name is
+    listed once. Phone dedupe stays in the WhatsApp send, not in this line,
+    so a pool member who shares Irene's number is still named.
+    """
+    names = []
+    seen = set()
+    for item in list(pool_recipients or []) + list(admin_list or []):
+        name = str((item or {}).get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
 def _clear_assignee(conversation_id: int) -> bool:
     if not conversation_id:
         return False
@@ -172,25 +190,14 @@ def handover_without_specialist(
     if lookup_error:
         lead = f"General pool lookup failed ({lookup_error})."
         tail = UNASSIGNED_OK if cleared else UNASSIGNED_FAILED
-        body = f"{note}\n{lead} {tail}".strip()
+        context = f"{note}\n{lead} {tail}".strip()
     elif pool_empty:
         tail = UNASSIGNED_OK if cleared else UNASSIGNED_FAILED
-        body = f"{note}\n{NO_GENERAL_ASSIGNEE} {tail}".strip()
-    elif recipients:
-        names = ", ".join(item["name"] for item in recipients)
-        body = f"{note}\nNotified: {names}.".strip()
+        context = f"{note}\n{NO_GENERAL_ASSIGNEE} {tail}".strip()
+    elif not recipients:
+        context = f"{note}\nNo pool admin has a phone on file.".strip()
     else:
-        body = f"{note}\nNo pool admin has a phone on file.".strip()
-    if conversation_id:
-        try:
-            service.send_private_note_func(conversation_id, body)
-        except Exception as exc:
-            logger.warning("Could not post handover note: %s", exc)
-        if pool_empty:
-            try:
-                service.send_private_note_func(conversation_id, NO_POOL_MEMBER_NOTE)
-            except Exception as exc:
-                logger.warning("Could not post empty-pool note: %s", exc)
+        context = (note or "").strip()
     alert = {}
     try:
         told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
@@ -215,10 +222,43 @@ def handover_without_specialist(
             alert_already_sent=alert_already_sent,
             additional_recipients=recipients,
             untagged_only=True,
+            post_private_note=False,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)
         alert = {"error": str(exc)}
+    names = combined_recipient_names(
+        recipients,
+        (alert or {}).get("admin_alert_recipients") or [],
+    )
+    parts = [context]
+    if not (alert or {}).get("alert_suppressed") and not (alert or {}).get("error"):
+        told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
+        promise_line = (
+            "The customer was told we will check this unit and update them in this chat."
+            if told_check
+            else "No customer contact was promised."
+        )
+        score = (alert or {}).get("winning_score", 0)
+        parts.append(
+            f"Admin-only handover ({reason}, score {score}). "
+            "No specialist covers this location and property type. "
+            "No specialist was named. "
+            f"{promise_line}"
+        )
+    if names:
+        parts.append("Notified: " + ", ".join(names) + ".")
+    body = "\n".join(part for part in parts if part).strip()
+    if conversation_id and body:
+        try:
+            service.send_private_note_func(conversation_id, body)
+        except Exception as exc:
+            logger.warning("Could not post handover note: %s", exc)
+        if pool_empty:
+            try:
+                service.send_private_note_func(conversation_id, NO_POOL_MEMBER_NOTE)
+            except Exception as exc:
+                logger.warning("Could not post empty-pool note: %s", exc)
     if conversation_id:
         try:
             service.update_status_func(conversation_id, "open")

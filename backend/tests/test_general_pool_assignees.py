@@ -338,7 +338,11 @@ class GeneralPoolMembershipTests(unittest.TestCase):
             self.assertFalse(result["assignment_verified"])
             self.assertTrue(result["unassigned"])
             self.assertFalse(result["team_assigned"])
-            self.assertTrue(any("Notified: Ada Admin, Ben Admin, Irene Duplicate." in note for note in notes))
+            self.assertTrue(any("Notified: Ada Admin, Ben Admin, Irene Duplicate" in note for note in notes))
+            self.assertEqual(sum("Notified:" in note for note in notes), 1)
+            self.assertNotIn("Private alert for admins only", "\n".join(notes))
+            self.assertIn("Irene Leong", "\n".join(notes))
+            self.assertIn("+14709202239", "\n".join(notes))
             self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
             self.assertNotIn("no pool member", notes)
             self.assertNotIn("Tagged Admin", "\n".join(notes))
@@ -397,7 +401,7 @@ class GeneralPoolMembershipTests(unittest.TestCase):
         assign_team.assert_called_once_with(453, 15)
         unassign.assert_not_called()
         assign_agent.assert_not_called()
-        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
+        self.assertTrue(any("Notified: Ada Admin" in note for note in notes))
         self.assertNotIn("no pool member", notes)
 
         notes.clear()
@@ -418,7 +422,7 @@ class GeneralPoolMembershipTests(unittest.TestCase):
         self.assertFalse(cleared["team_assigned"])
         unassign_again.assert_called_once_with(454)
         assign_team_again.assert_not_called()
-        self.assertTrue(any("Notified: Ada Admin." in note for note in notes))
+        self.assertTrue(any("Notified: Ada Admin" in note for note in notes))
 
     def test_lookup_error_does_not_claim_the_pool_was_empty(self):
         notes = []
@@ -646,7 +650,7 @@ class HandoverAlertRecipientScopeTests(unittest.TestCase):
                     self.assertFalse(result["team_assigned"])
                     joined = "\n".join(notes)
                     self.assertIn(
-                        "Notified: Open Admin, Open Admin Spaced, Blank Tags, Null Tags, Fallback Duplicate, Irene Local.",
+                        "Notified: Open Admin, Open Admin Spaced, Blank Tags, Null Tags, Fallback Duplicate, Irene Local",
                         joined,
                     )
                     self.assertNotIn(NO_POOL_MEMBER_NOTE, notes)

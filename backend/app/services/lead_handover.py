@@ -487,6 +487,7 @@ class LeadHandoverService:
         additional_recipients: Optional[List[Dict[str, str]]] = None,
         untagged_only: bool = False,
         whatsapp_username: str = "",
+        post_private_note: bool = True,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
@@ -552,7 +553,7 @@ class LeadHandoverService:
             "No specialist was named. "
             f"{promise_line}"
         )
-        if conversation_id:
+        if conversation_id and post_private_note:
             try:
                 self.send_private_note_func(conversation_id, note)
             except Exception as exc:
