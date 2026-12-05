@@ -159,6 +159,41 @@ def _get_or_create_exact_customer(db, customer_id, contact_name, email, conversa
     return customer
 
 
+def update_customer_by_exact_id(customer_id: str, contact_name: str, email: str = None, conversation_id: int = None, metadata: dict = None) -> Customer:
+    """Update one customer by primary key. No digit ``LIKE``."""
+    if not customer_id:
+        return None
+    db: Session = SessionLocal()
+    try:
+        customer = db.query(Customer).filter(Customer.id == str(customer_id)).first()
+        if customer is None:
+            return None
+        if contact_name and contact_name.lower() not in ["unknown", "john doe"] and customer.contact_name != contact_name:
+            customer.contact_name = contact_name
+        if email and not customer.email:
+            customer.email = email
+        if conversation_id:
+            conv_ids = list(customer.conversation_ids or [])
+            if conversation_id not in conv_ids:
+                conv_ids.append(conversation_id)
+                customer.conversation_ids = conv_ids
+                flag_modified(customer, "conversation_ids")
+        if metadata:
+            current_meta = dict(customer.metadata_json or {})
+            current_meta.update(metadata)
+            customer.metadata_json = current_meta
+            flag_modified(customer, "metadata_json")
+        db.commit()
+        db.refresh(customer)
+        return customer
+    except Exception as exc:
+        logger.error("Error in update_customer_by_exact_id: %s", exc)
+        db.rollback()
+        return None
+    finally:
+        db.close()
+
+
 def log_interaction(customer_id: str, message_in: str, message_out: str):
     """
     Logs an interaction between the bot and the customer.
