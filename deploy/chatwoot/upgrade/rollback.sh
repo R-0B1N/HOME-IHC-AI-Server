@@ -28,7 +28,7 @@ schema=$(psql_live "$CW_DB" "select max(version) from schema_migrations")
 log "restored schema=$schema counts: $(live_counts)"
 log "counts in backup: $(cat "$(ls -1t "$BK"/chatwoot_counts_v4.15.1_final_*.txt 2>/dev/null | head -1)" 2>/dev/null)"
 [ "$schema" = "$OLD_SCHEMA" ] || die "restored schema is not $OLD_SCHEMA"
-cp -p "$COMPOSE_BAK" "$CW_COMPOSE"
+cat "$COMPOSE_BAK" > "$CW_COMPOSE"
 log "compose images now: $(docker compose -f "$CW_COMPOSE" config --images 2>/dev/null | sort -u | tr '\n' ' ')"
 redis_cli flushdb >/dev/null && log "crm-chatwoot-redis flushed"
 docker compose -f "$CW_COMPOSE" up -d --no-deps "$WEB_SVC" "$WORKER_SVC" || die "start failed"
