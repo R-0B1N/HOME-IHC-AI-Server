@@ -30,6 +30,7 @@ class CustomerUpdate(BaseModel):
     bypass_ai: Optional[bool] = None
 
 from app.core.auth import require_admin
+from app.services.contact_identity import is_synthetic_customer_id, to_e164
 import os
 
 IS_STAGING = (
@@ -52,9 +53,24 @@ def serialize_customer(c: Customer) -> dict:
         "power_requirements_amp": None,
         "hybrid_opportunity": False
     }
+    e164 = to_e164(c.id)
+    username = meta.get("whatsapp_username") or None
+    phone_missing = bool(meta.get("phone_missing")) or (is_synthetic_customer_id(c.id) and not e164)
+    if e164 and not phone_missing:
+        phone_display = e164
+    elif username:
+        phone_display = username
+    elif phone_missing or is_synthetic_customer_id(c.id):
+        phone_display = "no number"
+    else:
+        phone_display = c.id
     return {
         "id": c.id,
         "phone_number": c.id,
+        "phone_e164": e164,
+        "has_phone": bool(e164) and not phone_missing,
+        "whatsapp_username": username,
+        "phone_display": phone_display,
         "contact_name": c.contact_name,
         "email": c.email,
         "country": c.country,

@@ -414,11 +414,25 @@ class ReengagementTemplateDispatcher:
                 language_code=self.language_code,
                 override_phone_number_id=self.phone_number_id
             )
+            if isinstance(res, dict) and res.get("skipped"):
+                return {
+                    "status": "skipped",
+                    "error": res.get("error") or "skipped",
+                    "result": res,
+                    "parameters": params,
+                }
             if not res:
                 return {
                     "status": "error",
                     "error": f"Meta Cloud API rejected template '{template_name}' ({self.language_code}). Verify template approval and language code in Meta Business Suite.",
-                    "parameters": params
+                    "parameters": params,
+                }
+            if isinstance(res, dict) and res.get("error") and not (res.get("messages") or res.get("id")):
+                return {
+                    "status": "error",
+                    "error": res.get("error"),
+                    "result": res,
+                    "parameters": params,
                 }
             logger.info(f"Dispatched Meta re-engagement template '{template_name}' ({self.language_code}, intent={intent}) to {to_phone}")
             return {"status": "success", "result": res, "parameters": params}

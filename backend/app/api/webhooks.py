@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import datetime
 import logging
 import hmac
 import hashlib
@@ -324,6 +325,17 @@ async def chatwoot_webhook(request: Request):
                     except Exception as fe:
                         logger.warning(f"Could not read dispatch file {dispatch_path}: {fe}")
 
+                if should_send_customer and not phone:
+                    send_private_note(
+                        conversation_id,
+                        f"Cannot send the acknowledgement to {cust_name}: no number on this contact.",
+                    )
+                    return {
+                        "status": "command_executed",
+                        "command": "/acknowledgement",
+                        "whatsapp_sent": False,
+                    }
+
                 if should_send_customer:
                     if file_bytes:
                         send_message_with_attachment(
@@ -497,7 +509,6 @@ async def chatwoot_webhook(request: Request):
                 return {"status": "command_executed", "command": "/transcript"}
 
             elif content.startswith("/reset"):
-                from datetime import datetime, timezone
                 from app.services.session_manager import SessionManager
                 from app.services.chatwoot import send_private_note, get_conversation_details
                 from app.db.models import SessionLocal, Customer
@@ -533,9 +544,16 @@ async def chatwoot_webhook(request: Request):
                     db = SessionLocal()
                     try:
                         cust = None
-                        if phone:
-                            clean_p = phone.replace("+", "").replace(" ", "").replace("-", "")
-                            cust = db.query(Customer).filter((Customer.id == clean_p) | (Customer.id.like(f"%{clean_p}%"))).first()
+                        sender_id = (contact_info or {}).get("id")
+                        if sender_id not in (None, ""):
+                            cust = db.query(Customer).filter(Customer.id == f"cw:{sender_id}").first()
+                        if not cust and phone:
+                            from app.services.contact_identity import to_e164
+                            e164_phone = to_e164(phone)
+                            if e164_phone:
+                                cust = db.query(Customer).filter(
+                                    (Customer.id == e164_phone) | (Customer.id == e164_phone[1:])
+                                ).first()
                         if not cust:
                             cust = db.query(Customer).filter(Customer.conversation_ids.contains([conversation_id])).first()
                         
@@ -561,7 +579,7 @@ async def chatwoot_webhook(request: Request):
                             meta["presented_properties"] = []
                             meta["shortlisted_properties"] = []
                             meta["viewing_acknowledgement"] = None
-                            meta["last_reset_at"] = datetime.now(timezone.utc).isoformat()
+                            meta["last_reset_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                             cust.metadata_json = meta
                             try:
                                 from sqlalchemy.orm.attributes import flag_modified
