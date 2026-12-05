@@ -17,7 +17,7 @@ on_exit() {
     bash "$SCRIPTS/rollback.sh"; log "automatic rollback exit=$?"
   elif [ "$STOPPED" = 1 ]; then
     log "CUTOVER FAILED before the migration: restoring the v4.15.1 compose and starting the old containers"
-    c=$(ls -1t "$BK"/docker-compose.v4.15.1.*.yml 2>/dev/null | head -1); [ -n "$c" ] && cp -p "$c" "$CW_COMPOSE"
+    c=$(ls -1t "$BK"/docker-compose.v4.15.1.*.yml 2>/dev/null | head -1); [ -n "$c" ] && cat "$c" > "$CW_COMPOSE"
     docker start "$WEB_CT" "$WORKER_CT"; wait_api "$WEB_CT" 4.15.1 240
   fi
   log "CUTOVER RESULT: FAIL"
@@ -53,7 +53,10 @@ redis_cli save >/dev/null && docker cp "$REDIS_CT":/data/dump.rdb "$BK/chatwoot_
 cp -p "$CW_COMPOSE" "$BK/docker-compose.v4.15.1.${RUN_TS}.final.yml"
 
 step "PIN IMAGE IN LIVE COMPOSE"
-sed -i -E "s#^([[:space:]]*image:[[:space:]]*)${OLD_IMG}[[:space:]]*\$#\1${NEW_IMG}#" "$CW_COMPOSE"
+[ -w "$CW_COMPOSE" ] || die "live compose file not writable by deploy user"
+sed -E "s#^([[:space:]]*image:[[:space:]]*)${OLD_IMG}[[:space:]]*\$#\1${NEW_IMG}#" "$CW_COMPOSE" > "$BK/compose.pinned.${RUN_TS}.yml"
+# write in place (cat >) so no temp file is needed in the root-owned /opt/crm/chatwoot dir
+cat "$BK/compose.pinned.${RUN_TS}.yml" > "$CW_COMPOSE"
 diff "$BK/docker-compose.v4.15.1.${RUN_TS}.final.yml" "$CW_COMPOSE"
 [ "$(grep -cF "$NEW_IMG" "$CW_COMPOSE")" = 2 ] || die "expected 2 pinned image lines"
 cfg=$(docker compose -f "$CW_COMPOSE" config 2>/dev/null) || die "compose config invalid"

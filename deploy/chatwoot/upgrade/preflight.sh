@@ -32,6 +32,7 @@ if [ -r "$CW_COMPOSE" ]; then
   n_old=$(grep -cE "^[[:space:]]*image:[[:space:]]*${OLD_IMG}[[:space:]]*$" "$CW_COMPOSE")
   n_new=$(grep -cF "$NEW_IMG" "$CW_COMPOSE")
   log "live compose: image lines v4.15.1=$n_old pinned-v4.19.1=$n_new active_storage_proxy refs=$(grep -c active_storage_proxy "$CW_COMPOSE") 24h-patch refs=$(grep -c disable_24_hour_window "$CW_COMPOSE")"
+  log "live compose writable: file=$([ -w "$CW_COMPOSE" ] && echo yes || echo NO) dir=$([ -w "$(dirname "$CW_COMPOSE")" ] && echo yes || echo no) owner=$(stat -c %U:%G "$CW_COMPOSE") mode=$(stat -c %a "$CW_COMPOSE")"
   [ "$MODE" != strict ] || [ "$n_old" = 2 ] || bad "expected exactly 2 'image: $OLD_IMG' lines in the live compose"
   log "compose services: $(docker compose -f "$CW_COMPOSE" config --services 2>/dev/null | tr '\n' ' ')"
 fi
