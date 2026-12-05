@@ -1,0 +1,114 @@
+name: Chatwoot Upgrade
+
+# Manual-only. Upgrade Chatwoot v4.15.1 -> v4.19.1 in phases (deploy/chatwoot/upgrade/).
+# preflight and rehearsal never change live Chatwoot. backup, cutover and rollback each need
+# their own exact confirm phrase AND Nick's explicit approval. No push/schedule triggers.
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Phase to run"
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - rehearsal
+          - backup
+          - cutover
+          - rollback
+      confirm:
+        description: "Required for backup/cutover/rollback only. Exact phrases: 'BACKUP chatwoot v4.15.1' | 'CUTOVER v4.19.1 a0d571a3' | 'ROLLBACK chatwoot to v4.15.1'"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: chatwoot-upgrade
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - name: Validate phase and confirm phrase
+        env:
+          PHASE: ${{ inputs.phase }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          case "$PHASE" in
+            preflight|rehearsal) echo "phase=$PHASE (no live changes)";;
+            backup)   [ "$CONFIRM" = "BACKUP chatwoot v4.15.1" ]       || { echo "::error::backup needs its exact confirm phrase"; exit 1; };;
+            cutover)  [ "$CONFIRM" = "CUTOVER v4.19.1 a0d571a3" ]      || { echo "::error::cutover needs its exact confirm phrase"; exit 1; };;
+            rollback) [ "$CONFIRM" = "ROLLBACK chatwoot to v4.15.1" ]  || { echo "::error::rollback needs its exact confirm phrase"; exit 1; };;
+            *) echo "::error::unknown phase"; exit 1;;
+          esac
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Public Chatwoot /api (before)
+        run: curl -s --max-time 20 https://inbox.bentongland.com.my/api || true
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Copy upgrade scripts via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          source: "deploy/chatwoot/upgrade/*"
+          target: "~/chatwoot-upgrade/scripts"
+          strip_components: 3
+
+      - name: Run phase on the server (detached, log streamed)
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          PHASE: ${{ inputs.phase }}
+          CONFIRM: ${{ inputs.confirm }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          envs: PHASE,CONFIRM
+          command_timeout: 80m
+          timeout: 2m
+          script: |
+            set -u
+            D="$HOME/chatwoot-upgrade"
+            mkdir -p "$D/logs" && chmod 700 "$D"
+            TS=$(date -u +%Y%m%dT%H%M%SZ)
+            LOG="$D/logs/${PHASE}-${TS}.log"
+            RCF="$LOG.rc"
+            redact() {
+              if command -v perl >/dev/null 2>&1; then
+                perl -pe 's/((?:secret|token|password|passwd|api[_-]?key)\w*["'"'"']?\s*(?:=>|=|:)\s*)\S+/$1***REDACTED***/gi; s/(?=[A-Za-z0-9_=+-]*[A-Z])(?=[A-Za-z0-9_=+-]*[a-z])(?=[A-Za-z0-9_=+-]*[0-9])[A-Za-z0-9_=+-]{20,}/***REDACTED_LONG***/g'
+              else
+                sed -E 's/((secret|token|password|passwd|api[_-]?key)[A-Za-z0-9_]*["'"'"']?[[:space:]]*(=>|=|:)[[:space:]]*).*/\1***REDACTED***/I'
+              fi
+            }
+            # Detached so an SSH/Tailscale drop cannot interrupt a phase halfway.
+            CW_TS="$TS" CW_CONFIRM="$CONFIRM" CW_RC_FILE="$RCF" setsid nohup bash "$D/scripts/run.sh" "$PHASE" > "$LOG" 2>&1 < /dev/null &
+            PID=$!
+            echo "server log: $LOG (pid $PID)"
+            tail --pid="$PID" -n +1 -F "$LOG" 2>/dev/null | redact
+            sleep 2
+            if [ -f "$RCF" ]; then RC=$(cat "$RCF"); else RC=1; echo "no exit code file"; fi
+            echo "=== phase $PHASE exit code $RC ==="
+            exit "$RC"
+
+      - name: Public Chatwoot /api (after)
+        if: always()
+        run: curl -s --max-time 20 https://inbox.bentongland.com.my/api || true
