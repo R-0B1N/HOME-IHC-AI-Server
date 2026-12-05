@@ -10,7 +10,14 @@ from typing import List, Optional
 
 from app.core.auth import require_admin, security_scheme
 from app.core.security import generate_report_download_token, verify_report_download_token
-from app.services.recategorize_service import SqlJobStore
+from app.services.recategorize_service import (
+    SqlJobStore,
+    _read_csv,
+    load_customers_read_only,
+    load_summary_for_job,
+    preview_workbook_path,
+    write_report_preview,
+)
 
 router = APIRouter()
 
@@ -80,6 +87,37 @@ def job_status(batch_id: str, admin=Depends(require_admin)):
     if not job:
         raise HTTPException(status_code=404, detail="batch not found")
     return job
+
+
+@router.get("/jobs/{batch_id}/summary")
+def job_summary(batch_id: str, admin=Depends(require_admin)):
+    """Dry-run counts, label changes, samples, and uncertain reasons. Read only."""
+    job = _store().get_job(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="batch not found")
+    return load_summary_for_job(job)
+
+
+@router.get("/jobs/{batch_id}/report-preview")
+def report_preview(batch_id: str, admin=Depends(require_admin)):
+    """
+    Weekly workbook with this batch's proposed category and temperature overlaid
+    in memory. Writes one DRY RUN xlsx under the recategorize directory.
+    Does not update customers, Chatwoot, Redis, or WhatsApp.
+    """
+    job = _store().get_job(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="batch not found")
+    csv_path = job.get("output_csv")
+    if not csv_path or not os.path.exists(csv_path):
+        raise HTTPException(status_code=404, detail="dry-run CSV is not ready")
+    path = preview_workbook_path(batch_id)
+    outcome = write_report_preview(batch_id, load_customers_read_only(), _read_csv(csv_path), path)
+    return FileResponse(
+        path=outcome["file_path"],
+        filename=outcome["filename"],
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 @router.post("/jobs/{batch_id}/apply")
