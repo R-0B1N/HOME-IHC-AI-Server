@@ -32,8 +32,12 @@ different E.164 is left in place even if its metadata names this contact.
 """
 
 import logging
+import zlib
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.db.models import (
@@ -161,14 +165,64 @@ class SqlCustomerStore:
             return None
         return self.db.query(Customer).filter(Customer.id == str(customer_id)).first()
 
-    def all_customers(self) -> list:
-        return self.db.query(Customer).all()
+    def rows_for_contact(self, contact_id: Any) -> list:
+        """Rows whose metadata names this Chatwoot contact. Not a full table load.
+
+        ``metadata_json->>'chatwoot_contact_id'`` can use an expression index.
+        No index is created here.
+        """
+        wanted = str(contact_id).strip()
+        if not wanted:
+            return []
+        # Postgres JSON ->> is sargable by an expression index. No index is created here.
+        clause = text(
+            "customers.metadata_json->>'chatwoot_contact_id' = :wanted"
+        ).bindparams(wanted=wanted)
+        return self.db.query(Customer).filter(clause).all()
+
+    def lock_contact(self, contact_id: Any) -> None:
+        """Transaction-scoped advisory lock so webhook and worker serialize one contact."""
+        wanted = str(contact_id).strip()
+        if not wanted:
+            return
+        key = zlib.crc32(wanted.encode("utf-8")) & 0x7FFFFFFF
+        try:
+            bind = self.db.get_bind() if hasattr(self.db, "get_bind") else None
+            dialect = getattr(getattr(bind, "dialect", None), "name", "") or ""
+            if dialect and dialect != "postgresql":
+                return
+            self.db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": int(key)})
+        except Exception as exc:
+            logger.warning("Advisory lock skipped contact_id=%s: %s", wanted, exc)
+
+    def lock_ids(self, ids: List[str]) -> None:
+        """SELECT … FOR UPDATE in id order so two mergers cannot deadlock."""
+        ordered = sorted({str(item) for item in ids if item})
+        if not ordered:
+            return
+        self.db.query(Customer).filter(Customer.id.in_(ordered)).order_by(Customer.id.asc()).with_for_update().all()
 
     def insert(self, **fields):
+        """Insert, or return the existing row if the primary key raced."""
+        nested = None
+        try:
+            nested = self.db.begin_nested()
+        except Exception:
+            nested = None
         row = Customer(**fields)
         self.db.add(row)
-        self.db.flush()
-        return row
+        try:
+            self.db.flush()
+            return row
+        except IntegrityError:
+            if nested is not None:
+                nested.rollback()
+            else:
+                raise
+            existing = self.get(fields.get("id"))
+            if existing is not None:
+                return existing
+            raise
 
     def save(self, row) -> None:
         try:
@@ -211,15 +265,35 @@ class RedisSessions:
             return None
         return parsed if isinstance(parsed, dict) else None
 
-    def set_raw(self, customer_id: Any, payload: dict) -> None:
-        SessionManager.save_session(str(customer_id), dict(payload or {}))
+    def ttl(self, customer_id: Any):
+        try:
+            return redis_client.ttl(SessionManager.get_session_key(customer_id))
+        except Exception:
+            return None
+
+    def set_raw(self, customer_id: Any, payload: dict, ttl: Any = None) -> None:
+        body = dict(payload or {})
+        key = SessionManager.get_session_key(customer_id)
+        if isinstance(ttl, int) and ttl > 0:
+            import json
+            body["last_active_at"] = body.get("last_active_at")
+            redis_client.setex(key, ttl, json.dumps(body))
+            return
+        SessionManager.save_session(str(customer_id), body)
 
     def delete(self, customer_id: Any) -> None:
         redis_client.delete(SessionManager.get_session_key(customer_id))
 
+    def lock(self, contact_id: Any):
+        return redis_client.lock(f"lock:contact-merge:{contact_id}", timeout=15)
+
 
 def relocate_session(sessions, old_id: str, new_id: str) -> None:
-    """Move ``session:{old}`` onto ``session:{new}``. The destination wins when both exist."""
+    """Move ``session:{old}`` onto ``session:{new}``. The destination wins when both exist.
+
+    Remaining TTL is copied. ``save_session`` is used only when the old key has no TTL,
+    because that helper always resets the 24h expiry.
+    """
     if not old_id or not new_id or old_id == new_id:
         return
     old = sessions.get_raw(old_id)
@@ -227,14 +301,37 @@ def relocate_session(sessions, old_id: str, new_id: str) -> None:
         return
     current = sessions.get_raw(new_id)
     if not isinstance(current, dict):
-        sessions.set_raw(new_id, old)
+        merged = old
     else:
         merged = dict(old)
         for key, value in current.items():
             if not _empty(value):
                 merged[key] = value
+    ttl = None
+    if hasattr(sessions, "ttl"):
+        try:
+            ttl = sessions.ttl(old_id)
+        except Exception:
+            ttl = None
+    if isinstance(ttl, int) and ttl > 0:
+        sessions.set_raw(new_id, merged, ttl=ttl)
+    else:
         sessions.set_raw(new_id, merged)
     sessions.delete(old_id)
+
+
+@contextmanager
+def _session_move_lock(sessions, contact_id: Any):
+    locker = getattr(sessions, "lock", None)
+    if locker is None:
+        yield
+        return
+    ctx = locker(contact_id)
+    if hasattr(ctx, "__enter__"):
+        with ctx:
+            yield
+        return
+    yield
 
 
 def _row_id(row) -> str:
@@ -242,8 +339,12 @@ def _row_id(row) -> str:
 
 
 def _source_rows(store, contact_id: Any, e164: str) -> List[Any]:
-    """Phone-less rows and the bare-digit spelling of this same phone. Not a different E.164."""
-    wanted = str(contact_id)
+    """Phone-less rows and the bare-digit spelling of this same phone. Not a different E.164.
+
+    Exact primary key ``cw:{contact_id}`` and the bare digits, plus a targeted
+    ``metadata_json->>'chatwoot_contact_id'`` lookup. Never loads every customer.
+    """
+    wanted = str(contact_id).strip()
     cw_id = f"cw:{wanted}"
     found = []
     seen = set()
@@ -261,14 +362,11 @@ def _source_rows(store, contact_id: Any, e164: str) -> List[Any]:
         found.append(row)
 
     add(store.get(cw_id))
-    add(store.get(e164[1:]))
-    for row in store.all_customers() or []:
-        ident = _row_id(row)
-        if not ident or ident == e164:
-            continue
-        meta = getattr(row, "metadata_json", None) or {}
-        named = str(meta.get("chatwoot_contact_id") or "") == wanted
-        if ident == cw_id or ident == e164[1:] or (named and not to_e164(ident)):
+    if e164.startswith("+"):
+        add(store.get(e164[1:]))
+    finder = getattr(store, "rows_for_contact", None)
+    if finder is not None:
+        for row in finder(wanted) or []:
             add(row)
     found.sort(key=_row_id)
     return found
@@ -312,8 +410,16 @@ def adopt_phone_identity(
         sessions = RedisSessions()
 
     deleted_ids: List[str] = []
+    contact_key = str(contact_id).strip()
     try:
-        sources = _source_rows(store, contact_id, e164)
+        if hasattr(store, "lock_contact"):
+            store.lock_contact(contact_key)
+        sources = _source_rows(store, contact_key, e164)
+        canonical = store.get(e164)
+        lock_ids = [e164] + [_row_id(row) for row in sources]
+        if hasattr(store, "lock_ids"):
+            store.lock_ids(lock_ids)
+        sources = _source_rows(store, contact_key, e164)
         canonical = store.get(e164)
         if canonical is None and not sources:
             return {"action": "none", "customer_id": None, "deleted_ids": []}
@@ -354,7 +460,7 @@ def adopt_phone_identity(
         meta = merge_metadata(meta, {}, contact_id)
         meta["merged_from"] = merged_from
         meta["phone_missing"] = False
-        meta["chatwoot_contact_id"] = contact_id
+        meta["chatwoot_contact_id"] = contact_key
         if whatsapp_username:
             meta["whatsapp_username"] = str(whatsapp_username).strip().lstrip("@")
         if conversation_id not in (None, "") and conversation_id not in convs:
@@ -366,30 +472,34 @@ def adopt_phone_identity(
         name = name or contact_name or "Unknown"
 
         if canonical is None:
-            canonical = store.insert(
-                id=e164,
-                contact_name=name,
-                email=email,
-                country=country,
-                language=language,
-                conversation_ids=convs,
-                order_ids=order_ids,
-                relationships=relationships,
-                last_interaction=last_interaction,
-                metadata_json=meta,
-            )
-        else:
-            canonical.contact_name = name
-            canonical.email = email
-            canonical.country = country
-            canonical.language = language
-            canonical.conversation_ids = convs
-            canonical.order_ids = order_ids
-            canonical.relationships = relationships
-            if last_interaction is not None:
-                canonical.last_interaction = last_interaction
-            canonical.metadata_json = meta
-            store.save(canonical)
+            try:
+                canonical = store.insert(
+                    id=e164,
+                    contact_name=name,
+                    email=email,
+                    country=country,
+                    language=language,
+                    conversation_ids=convs,
+                    order_ids=order_ids,
+                    relationships=relationships,
+                    last_interaction=last_interaction,
+                    metadata_json=meta,
+                )
+            except IntegrityError:
+                canonical = store.get(e164)
+                if canonical is None:
+                    raise
+        canonical.contact_name = name
+        canonical.email = email
+        canonical.country = country
+        canonical.language = language
+        canonical.conversation_ids = convs
+        canonical.order_ids = order_ids
+        canonical.relationships = relationships
+        if last_interaction is not None:
+            canonical.last_interaction = last_interaction
+        canonical.metadata_json = meta
+        store.save(canonical)
 
         for source in sources:
             store.repoint(_row_id(source), e164)
@@ -397,14 +507,42 @@ def adopt_phone_identity(
             store.delete(source)
 
         store.commit()
-        for old_id in deleted_ids:
-            try:
-                relocate_session(sessions, old_id, e164)
-            except Exception as exc:
-                logger.warning("Could not move session %s -> %s: %s", old_id, e164, exc)
+        move_ids = list(deleted_ids)
+        for extra in (f"cw:{contact_key}", e164[1:] if e164.startswith("+") else ""):
+            if extra and extra not in move_ids and extra != e164:
+                move_ids.append(extra)
+        try:
+            with _session_move_lock(sessions, contact_key):
+                for old_id in move_ids:
+                    try:
+                        relocate_session(sessions, old_id, e164)
+                    except Exception as exc:
+                        logger.error(
+                            "Phone merge session move failed contact_id=%s cw_id=%s e164=%s old_id=%s: %s",
+                            contact_key,
+                            f"cw:{contact_key}",
+                            e164,
+                            old_id,
+                            exc,
+                        )
+        except Exception as exc:
+            logger.error(
+                "Phone merge session lock failed contact_id=%s cw_id=%s e164=%s: %s",
+                contact_key,
+                f"cw:{contact_key}",
+                e164,
+                exc,
+            )
         action = "merged" if deleted_ids else "attached"
         return {"action": action, "customer_id": e164, "deleted_ids": deleted_ids, "merged_from": merged_from}
-    except Exception:
+    except Exception as exc:
+        logger.error(
+            "Phone merge failed contact_id=%s cw_id=%s e164=%s: %s",
+            contact_key,
+            f"cw:{contact_key}",
+            e164,
+            exc,
+        )
         try:
             store.rollback()
         except Exception:
@@ -490,14 +628,19 @@ def handle_contact_updated(payload: Optional[Dict[str, Any]], store=None, sessio
     contact_id = payload.get("id")
     e164 = to_e164(payload.get("phone_number"))
     if e164 and contact_id not in (None, ""):
-        result["adopt"] = adopt_phone_identity(
-            contact_id=contact_id,
-            phone=e164,
-            contact_name=payload.get("name"),
-            whatsapp_username=whatsapp_username(payload),
-            store=store,
-            sessions=sessions,
-        )
+        try:
+            result["adopt"] = adopt_phone_identity(
+                contact_id=contact_id,
+                phone=e164,
+                contact_name=payload.get("name"),
+                whatsapp_username=whatsapp_username(payload),
+                store=store,
+                sessions=sessions,
+            )
+        except Exception as exc:
+            # adopt_phone_identity already logged the ERROR with both ids.
+            # Fail open so a bypass flag in the same event is still applied.
+            result["adopt_error"] = str(exc)
     if "bypass_ai" in (payload.get("custom_attributes") or {}):
         result["bypass"] = apply_contact_bypass(payload, store=store)
     return result
