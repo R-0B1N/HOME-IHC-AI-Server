@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional, Union
 
 from app.db.models import SessionLocal, User
+from app.services.contact_identity import alert_phone_label, graph_customer_destination
 from app.services.chatwoot import (
     apply_label,
     set_priority,
@@ -485,6 +486,7 @@ class LeadHandoverService:
         alert_already_sent: bool = False,
         additional_recipients: Optional[List[Dict[str, str]]] = None,
         untagged_only: bool = False,
+        whatsapp_username: str = "",
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
@@ -562,7 +564,7 @@ class LeadHandoverService:
             summary_with_remark = summary_with_remark[:497] + "..."
 
         safe_customer_name = (customer_name or "").strip() or "Valued Customer"
-        safe_customer_phone = (customer_phone or "").strip() or "N/A"
+        safe_customer_phone = alert_phone_label(customer_phone, whatsapp_username)
         safe_intent = (intent or "").strip().upper() or "BUYER"
         safe_location = str(location or "").strip() or "Not Specified"
         safe_property_type = str(property_type or "").strip() or "General Inquiry"
@@ -716,6 +718,7 @@ class LeadHandoverService:
             conversation_id_or_data = conversation_id
 
         admin_only = kwargs.get("admin_only", False)
+        whatsapp_username = kwargs.get("whatsapp_username") or ""
         customer_told_unit_check = bool(kwargs.get("customer_told_unit_check"))
         handover_active = bool(kwargs.get("handover_active"))
         alert_already_sent = bool(kwargs.get("alert_already_sent"))
@@ -759,6 +762,8 @@ class LeadHandoverService:
             )
             handover_active = handover_active or bool(lead_data.get("handover_active"))
             alert_already_sent = alert_already_sent or bool(lead_data.get("alert_already_sent"))
+            if not whatsapp_username:
+                whatsapp_username = lead_data.get("whatsapp_username") or ""
         else:
             conversation_id = conversation_id_or_data
 
@@ -923,6 +928,7 @@ class LeadHandoverService:
                         customer_told_unit_check=customer_told_unit_check,
                         handover_active=handover_active,
                         alert_already_sent=alert_already_sent,
+                        whatsapp_username=whatsapp_username,
                     )
                 top_score = max(c["score"] for c in eligible)
                 top_candidates = [c for c in eligible if c["score"] == top_score]
@@ -999,10 +1005,10 @@ class LeadHandoverService:
                     summary_with_remark = summary_with_remark[:497] + "..."
 
                 safe_customer_name = (customer_name or "").strip() or "Valued Customer"
-                safe_customer_phone = (
-                    (customer_phone or "").strip()
-                    if (customer_phone and customer_phone.strip())
-                    else "N/A (Admin Simulation)"
+                safe_customer_phone = alert_phone_label(
+                    customer_phone,
+                    whatsapp_username,
+                    empty_label="N/A (Admin Simulation)" if admin_only else "no number",
                 )
                 safe_intent = (intent or "").strip().upper() or "BUYER"
                 safe_location = str(location or "").strip() or "Not Specified"
@@ -1073,17 +1079,12 @@ class LeadHandoverService:
                 (routed_targets[0] if routed_targets else None)
             )
 
-            # 2. Attach primary contact card to customer once (skip for simulation / non-phone)
-            clean_cust_digits = "".join(ch for ch in str(customer_phone or "") if ch.isdigit())
-            is_real_customer_phone = (
-                len(clean_cust_digits) >= 8
-                and not admin_only
-                and "simulation" not in str(customer_phone or "").lower()
-            )
-            if is_real_customer_phone and primary_target:
+            # 2. Attach primary contact card only to a real E.164. cw: ids never become Graph `to`.
+            graph_phone = graph_customer_destination(customer_phone)
+            if graph_phone and not admin_only and primary_target:
                 self.send_contact_func(
                     inbox_id=inbox_id,
-                    to_phone=customer_phone,
+                    to_phone=graph_phone,
                     contact_name=primary_target["name"],
                     contact_phone=primary_target["phone"],
                     override_phone_number_id=template_phone_number_id,
@@ -1111,14 +1112,12 @@ class LeadHandoverService:
                     logger.warning(f"Could not assign Chatwoot agent for conv {conversation_id}: {ae}")
 
             # 4. Persist assigned agent & locked post-handover state to Customer metadata in DB if available
-            if customer_phone and primary_target and db is not None:
+            if graph_phone and primary_target and db is not None:
                 try:
                     from app.db.models import Customer
-                    clean_phone = customer_phone.replace("+", "").replace(" ", "").replace("-", "")
                     cust = db.query(Customer).filter(
-                        (Customer.id == clean_phone)
-                        | (Customer.id == f"+{clean_phone}")
-                        | (Customer.id.like(f"%{clean_phone}%"))
+                        (Customer.id == graph_phone)
+                        | (Customer.id == graph_phone[1:])
                     ).first()
                     if cust:
                         c_meta = cust.metadata_json.copy() if cust.metadata_json else {}
@@ -1177,7 +1176,7 @@ class LeadHandoverService:
 
             private_note_text = (
                 f"🔥 **HOT LEAD / HUMAN HANDOVER TRIGGERED**\n\n"
-                f"👤 **Customer**: {customer_name} ({customer_phone})\n"
+                f"👤 **Customer**: {customer_name} ({alert_phone_label(customer_phone, whatsapp_username)})\n"
                 f"🎯 **Intent**: {intent.upper()}\n"
                 f"📍 **Location**: {location}\n"
                 f"🏡 **Property Type**: {property_type}\n"

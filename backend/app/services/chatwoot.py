@@ -356,6 +356,15 @@ def send_message_with_attachment(conversation_id: int, content: str, file_name: 
 send_attachment_message = send_message_with_attachment
 
 
+def _graph_destination(to_phone: str):
+    """Phone ``to`` or BSUID ``recipient``. Empty when the value must not be sent."""
+    dest = meta_destination_fields(to_phone)
+    if not dest:
+        logger.info("Skipping WhatsApp Graph send; destination is not a phone or BSUID")
+        return None
+    return dest
+
+
 def send_whatsapp_image(inbox_id: int, to_phone: str, image_url: str, caption: str = None, override_phone_number_id: str = None):
     """
     Sends a native WhatsApp Image directly via WhatsApp Cloud API.
@@ -374,7 +383,9 @@ def send_whatsapp_image(inbox_id: int, to_phone: str, image_url: str, caption: s
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json"
     }
-    dest = meta_destination_fields(to_phone)
+    dest = _graph_destination(to_phone)
+    if not dest:
+        return {"skipped": "not_a_destination", "error": "not_a_destination"}
     clean_to_phone = dest.get("to") or "bsuid"
     
     payload = {
@@ -408,7 +419,9 @@ def send_whatsapp_document(inbox_id: int, to_phone: str, document_url: str = Non
         return None
         
     api_key, phone_number_id = resolve_whatsapp_phone_number_id(inbox_id, override_phone_number_id)
-    dest = meta_destination_fields(to_phone)
+    dest = _graph_destination(to_phone)
+    if not dest:
+        return {"skipped": "not_a_destination", "error": "not_a_destination"}
     clean_to_phone = dest.get("to") or ""
 
     # If document_url is provided, use WhatsApp Cloud API direct link
@@ -440,7 +453,9 @@ def send_whatsapp_document(inbox_id: int, to_phone: str, document_url: str = Non
     # Fallback / file_content dispatch via Chatwoot conversation
     if file_content and "recipient" not in dest:
         try:
-            contact_phone = to_e164(to_phone) or to_phone
+            contact_phone = to_e164(to_phone)
+            if not contact_phone:
+                return {"skipped": "not_a_destination", "error": "not_a_destination"}
             contact_id = get_or_create_contact(contact_phone, f"Staff/Admin ({contact_phone})")
             if contact_id:
                 conv_id = create_conversation(contact_id, inbox_id)
@@ -540,7 +555,9 @@ def send_whatsapp_contact(inbox_id: int, to_phone: str, contact_name: str, conta
     }
     
     clean_contact_phone = contact_phone.replace("+", "").replace(" ", "").replace("-", "")
-    dest = meta_destination_fields(to_phone)
+    dest = _graph_destination(to_phone)
+    if not dest:
+        return {"skipped": "not_a_destination", "error": "not_a_destination"}
     clean_to_phone = dest.get("to") or "bsuid"
     
     payload = {
@@ -618,7 +635,12 @@ def send_whatsapp_template(
         "Content-Type": "application/json"
     }
     
-    dest = meta_destination_fields(to_phone)
+    dest = _graph_destination(to_phone)
+    if not dest:
+        err_msg = "skipped: destination is not a phone or BSUID"
+        logger.info(err_msg)
+        _LAST_WHATSAPP_ERROR = err_msg
+        return {"skipped": "not_a_destination", "error": "not_a_destination"}
     if "recipient" in dest and is_authentication_template(template_name):
         err_msg = "131062 skipped: authentication template is not sent to a BSUID"
         logger.info("Skipping authentication template kind=bsuid")

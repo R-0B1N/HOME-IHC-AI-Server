@@ -32,7 +32,13 @@ from app.services.agent_logic import (
     process_persona_state_machine,
     restore_image_turn_reply,
 )
-from app.services.contact_identity import resolve_contact_identity
+from app.services.contact_identity import (
+    alert_phone_label,
+    resolve_contact_identity,
+    to_e164,
+    whatsapp_username,
+)
+from app.services.contact_merge import adopt_phone_identity
 from app.services.handover_assignee import handover_without_specialist, image_data_urls
 from app.services.outbound_block import customer_outbound_blocked, is_outbound_blocked
 from app.services.role_contract import (
@@ -62,6 +68,7 @@ from app.services.db_services import (
     get_sender_role,
     note_phone_runs,
     search_properties,
+    update_customer_by_exact_id,
 )
 from app.services.document_parser import extract_text_from_document
 from app.services.lead_handover import dispatch_hot_lead_handover
@@ -788,7 +795,22 @@ class ConversationQueueProcessor:
                 else convo_data.get("inbox_id")
             ),
         )
-        phone_number = identity["customer_id"]
+        meta_sender = convo_data.get("meta", {}).get("sender", {}) if isinstance(convo_data.get("meta"), dict) else {}
+        username = whatsapp_username(contact_info) or whatsapp_username(meta_sender)
+        adopted_id = None
+        if identity.get("phone_e164") and identity.get("chatwoot_contact_id") not in (None, ""):
+            try:
+                adopted = adopt_phone_identity(
+                    contact_id=identity.get("chatwoot_contact_id"),
+                    phone=identity.get("phone_e164"),
+                    contact_name=contact_name,
+                    conversation_id=conversation_id,
+                    whatsapp_username=username,
+                )
+                adopted_id = (adopted or {}).get("customer_id")
+            except Exception as exc:
+                logger.warning("Could not adopt phone for contact %s: %s", identity.get("chatwoot_contact_id"), exc)
+        phone_number = adopted_id or identity["customer_id"]
         session_id = convo_data.get("uuid") or convo_data.get("session_id") or "Unknown"
 
         is_staging_env = (
@@ -811,20 +833,41 @@ class ConversationQueueProcessor:
             "inbox_id": inbox_id_val,
             "contact_id": identity.get("chatwoot_contact_id") or contact_info.get("id"),
             "environment": "staging" if is_staging_env else "production",
-            "phone_missing": bool(identity.get("phone_missing")),
+            "phone_missing": False if identity.get("phone_e164") else bool(identity.get("phone_missing")),
             "source_id_kind": identity.get("source_id_kind") or identity.get("kind"),
             "identity_kind": identity.get("kind"),
         }
-        if identity.get("phone_missing"):
+        if username:
+            metadata["whatsapp_username"] = username
+        if identity.get("chatwoot_contact_id") not in (None, ""):
+            metadata["chatwoot_contact_id"] = identity.get("chatwoot_contact_id")
+        if identity.get("phone_missing") and not identity.get("phone_e164"):
             metadata["chatwoot_contact_id"] = identity.get("chatwoot_contact_id")
 
-        customer = get_or_create_customer(
-            phone_number=phone_number,
-            contact_name=contact_name,
-            email=email,
-            conversation_id=conversation_id,
-            metadata=metadata,
-        )
+        if adopted_id:
+            customer = update_customer_by_exact_id(
+                phone_number,
+                contact_name=contact_name,
+                email=email,
+                conversation_id=conversation_id,
+                metadata=metadata,
+            )
+            if customer is None:
+                customer = get_or_create_customer(
+                    phone_number=phone_number,
+                    contact_name=contact_name,
+                    email=email,
+                    conversation_id=conversation_id,
+                    metadata=metadata,
+                )
+        else:
+            customer = get_or_create_customer(
+                phone_number=phone_number,
+                contact_name=contact_name,
+                email=email,
+                conversation_id=conversation_id,
+                metadata=metadata,
+            )
 
         if customer and latest_doc_struct:
             try:
@@ -1393,7 +1436,7 @@ class ConversationQueueProcessor:
                 {
                     "role": "user",
                     "content": (
-                        f"Customer: {contact_name}, Phone: {phone_number}\n"
+                        f"Customer: {contact_name}, Phone: {alert_phone_label(phone_number, (getattr(customer, 'metadata_json', None) or {}).get('whatsapp_username'))}\n"
                         f"Latest message: {final_prompt_text}\n"
                         f"Collected data: {json.dumps(session.get('collected_data', {}))}\n"
                         f"Current workflow: {intent}\n"
@@ -1568,7 +1611,8 @@ class ConversationQueueProcessor:
             handover_result = dispatch_hot_lead_handover(
                 conversation_id=conversation_id,
                 customer_name=contact_name,
-                customer_phone=phone_number,
+                customer_phone=to_e164(phone_number) or "",
+                whatsapp_username=(metadata or {}).get("whatsapp_username"),
                 intent=intent,
                 location=location,
                 property_type=property_type,
@@ -2007,7 +2051,8 @@ class ConversationQueueProcessor:
                 note=note,
                 photo_urls=image_data_urls(messages),
                 customer_name=contact_name,
-                customer_phone="" if (metadata or {}).get("phone_missing") else phone_number,
+                customer_phone=to_e164(phone_number) or "",
+                whatsapp_username=(metadata or {}).get("whatsapp_username"),
                 intent=intent,
                 conversation_summary=note,
                 inbox_id=(metadata or {}).get("inbox_id") or 1,

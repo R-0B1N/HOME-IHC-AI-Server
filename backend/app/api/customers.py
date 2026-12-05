@@ -190,28 +190,35 @@ def sync_chatwoot(db: Session = Depends(get_db)):
     synced_count = 0
     
     # Fetch first few pages of contacts
+    from app.services.contact_identity import customer_id_from_chatwoot_contact, whatsapp_username
     for page in range(1, 5):
         contacts = get_all_contacts(page=page)
         if not contacts:
             break
             
         for contact in contacts:
-            phone = contact.get("phone_number") or contact.get("identifier")
+            phone = customer_id_from_chatwoot_contact(contact)
             if not phone:
                 continue
                 
             existing = db.query(Customer).filter(Customer.id == phone).first()
             if not existing:
+                sync_meta = {
+                    "chatwoot_contact_id": contact.get("id"),
+                    "source": "chatwoot_sync",
+                }
+                if str(phone).startswith("cw:"):
+                    sync_meta["phone_missing"] = True
+                username = whatsapp_username(contact)
+                if username:
+                    sync_meta["whatsapp_username"] = username
                 new_cust = Customer(
                     id=phone,
                     contact_name=contact.get("name") or "WhatsApp Lead",
                     email=contact.get("email"),
-                    country="Malaysia",
+                    country="Malaysia" if not str(phone).startswith("cw:") else "Unknown",
                     last_interaction=datetime.datetime.utcnow(),
-                    metadata_json={
-                        "chatwoot_contact_id": contact.get("id"),
-                        "source": "chatwoot_sync"
-                    }
+                    metadata_json=sync_meta,
                 )
                 db.add(new_cust)
                 synced_count += 1

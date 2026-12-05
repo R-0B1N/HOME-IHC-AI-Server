@@ -97,17 +97,28 @@ def on_startup():
                 for p in range(1, 4):
                     contacts = get_all_contacts(page=p)
                     if not contacts: break
+                    from app.services.contact_identity import customer_id_from_chatwoot_contact, whatsapp_username
                     for contact in contacts:
-                        phone = contact.get("phone_number") or contact.get("identifier")
-                        if not phone: continue
+                        phone = customer_id_from_chatwoot_contact(contact)
+                        if not phone:
+                            continue
                         if not db.query(Customer).filter(Customer.id == phone).first():
+                            sync_meta = {
+                                "chatwoot_contact_id": contact.get("id"),
+                                "source": "chatwoot_startup_sync",
+                            }
+                            if str(phone).startswith("cw:"):
+                                sync_meta["phone_missing"] = True
+                            username = whatsapp_username(contact)
+                            if username:
+                                sync_meta["whatsapp_username"] = username
                             db.add(Customer(
                                 id=phone,
                                 contact_name=contact.get("name") or "WhatsApp Lead",
                                 email=contact.get("email"),
-                                country="Malaysia",
+                                country="Malaysia" if not str(phone).startswith("cw:") else "Unknown",
                                 last_interaction=datetime.datetime.now(datetime.timezone.utc),
-                                metadata_json={"chatwoot_contact_id": contact.get("id"), "source": "chatwoot_startup_sync"}
+                                metadata_json=sync_meta,
                             ))
                 db.commit()
             except Exception as sync_err:

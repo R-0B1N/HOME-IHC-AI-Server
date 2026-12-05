@@ -84,7 +84,8 @@ def dispatch_hot_lead_handover(
     cw_link: str = "",
     inbox_id: int = 3,
     raw_inquiry_text: str = "",
-    db: SessionLocal = None
+    db: SessionLocal = None,
+    **kwargs,
 ) -> dict:
     """
     Dynamic Hot Lead Handover routing based on agent specialization.
@@ -117,6 +118,7 @@ def dispatch_hot_lead_handover(
         inbox_id=inbox_id,
         raw_inquiry_text=raw_inquiry_text,
         db=db,
+        **kwargs,
     )
 
 
