@@ -18,6 +18,81 @@ import './App.css';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
+function isSyntheticCustomerId(value) {
+  return String(value ?? '').trim().toLowerCase().startsWith('cw:');
+}
+
+function usablePhone(value) {
+  const text = String(value ?? '').trim();
+  if (!text || isSyntheticCustomerId(text)) return '';
+  return text;
+}
+
+// Phone label + link target. Prefers the additive customer fields from the API
+// (phone_display, has_phone, phone_e164, whatsapp_username). Older payloads
+// fall back to phone_number only when it is not a cw: id.
+function customerPhoneView(customer) {
+  const record = customer && typeof customer === 'object' ? customer : {};
+  const username = usablePhone(String(record.whatsapp_username ?? '').trim().replace(/^@+/, ''));
+  const e164 = usablePhone(record.phone_e164);
+  const legacy = usablePhone(record.phone_number);
+  const knowsHasPhone = typeof record.has_phone === 'boolean';
+  const hasPhone = knowsHasPhone
+    ? Boolean(record.has_phone) && Boolean(e164 || legacy)
+    : Boolean(e164 || legacy);
+
+  if (!hasPhone) {
+    const display = usablePhone(record.phone_display);
+    const shown = username || (display && display.toLowerCase() !== 'no number' ? display : '');
+    return { label: shown || 'No number', e164: null, hasPhone: false };
+  }
+
+  const display = usablePhone(record.phone_display);
+  const link = e164 || legacy;
+  const label = display && display.toLowerCase() !== 'no number' ? display : link;
+  return { label, e164: link, hasPhone: true };
+}
+
+function CustomerPhone({ customer, emphasize = false }) {
+  const { label, e164 } = customerPhoneView(customer);
+  const waDigits = String(e164 || '').replace(/\D/g, '');
+  const linkStyle = {
+    marginLeft: '0.45rem',
+    color: '#b48a1e',
+    fontWeight: 600,
+    fontSize: '0.78rem',
+    textDecoration: 'none'
+  };
+
+  return (
+    <span style={{ fontWeight: emphasize ? 700 : undefined }}>
+      {label}
+      {e164 && (
+        <a
+          href={`tel:${e164}`}
+          style={linkStyle}
+          onClick={(e) => e.stopPropagation()}
+          title={`Call ${e164}`}
+        >
+          Call
+        </a>
+      )}
+      {waDigits && (
+        <a
+          href={`https://wa.me/${waDigits}`}
+          style={linkStyle}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          title={`WhatsApp ${e164}`}
+        >
+          WhatsApp
+        </a>
+      )}
+    </span>
+  );
+}
+
 function App() {
   const { user, isAuthenticated, isAdmin, isAgent, isViewer, logout, loading: authLoading } = useAuth();
   const [authMode, setAuthMode] = useState('login'); // 'login' or 'register'
@@ -467,8 +542,10 @@ function App() {
     e.stopPropagation();
     setIsEditingLead(true);
     setSelectedLead(lead);
+    const phone = customerPhoneView(lead);
     setLeadFormData({
       ...lead,
+      phone_number: phone.e164 || '',
       ignore_ai: lead.metadata_json?.ignore_ai || false
     });
     setIsLeadModalOpen(true);
@@ -543,17 +620,20 @@ function App() {
     e.preventDefault();
     try {
       if (isEditingLead && selectedLead) {
-        // Check if phone number was changed (phone = primary key, needs migration)
-        const phoneChanged = leadFormData.phone_number !== selectedLead.phone_number;
-        
-        if (phoneChanged && leadFormData.phone_number) {
-          // Migrate to new phone number first
+        // Phone is the customer primary key. A cw: id is not a number, so the
+        // field is blank until a real phone is entered and migrated.
+        const nextPhone = (leadFormData.phone_number || '').trim();
+        const currentPhone = customerPhoneView(selectedLead).e164 || '';
+        const identity = selectedLead.phone_number || selectedLead.id;
+        const phoneChanged = Boolean(nextPhone) && nextPhone !== currentPhone;
+
+        if (phoneChanged) {
           await axios.post(
-            `${API_BASE_URL}/customers/${encodeURIComponent(selectedLead.phone_number)}/migrate`,
-            { new_phone_number: leadFormData.phone_number }
+            `${API_BASE_URL}/customers/${encodeURIComponent(identity)}/migrate`,
+            { new_phone_number: nextPhone }
           );
         }
-        
+
         // Update editable fields (send only CustomerUpdate fields)
         const updatePayload = {
           contact_name: leadFormData.contact_name,
@@ -563,7 +643,7 @@ function App() {
           intention_tag: leadFormData.intention_tag,
           ignore_ai: leadFormData.ignore_ai
         };
-        const customerId = phoneChanged ? leadFormData.phone_number : selectedLead.phone_number;
+        const customerId = phoneChanged ? nextPhone : identity;
         await axios.put(`${API_BASE_URL}/customers/${encodeURIComponent(customerId)}`, updatePayload);
       } else {
         // Create new lead
@@ -1361,8 +1441,11 @@ function App() {
                 </thead>
                 <tbody>
                   {leads.filter(lead => {
-                    const matchesSearch = (lead.contact_name || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
-                                          (lead.phone_number || '').includes(searchTerm);
+                    const phone = customerPhoneView(lead);
+                    const query = searchTerm.toLowerCase();
+                    const matchesSearch = (lead.contact_name || '').toLowerCase().includes(query) ||
+                                          phone.label.toLowerCase().includes(query) ||
+                                          (phone.e164 || '').toLowerCase().includes(query);
                     const matchesTemp = leadTempFilter === 'All' || (lead.intention_tag || 'Cold').toLowerCase() === leadTempFilter.toLowerCase();
                     return matchesSearch && matchesTemp;
                   }).sort((a, b) => {
@@ -1385,7 +1468,7 @@ function App() {
                       style={{ cursor: 'pointer' }}
                     >
                       <td className="lead-name">{lead.contact_name || 'Unknown'}</td>
-                      <td>{lead.phone_number}</td>
+                      <td><CustomerPhone customer={lead} /></td>
                       <td>{lead.email || '-'}</td>
                       <td>{lead.country || '-'}</td>
                       <td style={{ textTransform: 'capitalize' }}>{lead.intent_category || 'General'}</td>
@@ -1984,10 +2067,15 @@ function App() {
                     className="form-input"
                     value={leadFormData.phone_number} 
                     onChange={handleLeadInputChange} 
-                    required 
+                    required={!isEditingLead || Boolean(customerPhoneView(selectedLead).e164)}
                     readOnly={false}
                     placeholder="e.g. +60123456789"
                   />
+                  {isEditingLead && !customerPhoneView(selectedLead).e164 && (
+                    <div style={{ marginTop: '0.35rem', fontSize: '0.8rem', color: '#64748b' }}>
+                      <CustomerPhone customer={selectedLead} />
+                    </div>
+                  )}
                 </div>
                 <div className="form-group" style={{ flex: 1 }}>
                   <label>Email</label>
@@ -2138,7 +2226,9 @@ function App() {
             <div className="lux-particulars-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.85rem', marginBottom: '1.75rem' }}>
               <div className="lux-info-card">
                 <div className="lux-info-label"><Phone size={13} /> Phone Number</div>
-                <div className="lux-info-val" style={{ fontWeight: 700 }}>{selectedLeadDetail.phone_number || selectedLeadDetail.id}</div>
+                <div className="lux-info-val">
+                  <CustomerPhone customer={selectedLeadDetail} emphasize />
+                </div>
               </div>
               <div className="lux-info-card">
                 <div className="lux-info-label"><Mail size={13} /> Email Address</div>
