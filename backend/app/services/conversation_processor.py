@@ -28,11 +28,18 @@ import redis
 
 from app.db.models import Customer, Order, Property, SessionLocal, User
 from app.services.agent_logic import (
+    is_low_signal_turn,
     premature_seller_hot_lead,
     process_persona_state_machine,
     restore_image_turn_reply,
 )
-from app.services.contact_identity import resolve_contact_identity
+from app.services.contact_identity import (
+    alert_phone_label,
+    resolve_contact_identity,
+    to_e164,
+    whatsapp_username,
+)
+from app.services.contact_merge import adopt_phone_identity
 from app.services.handover_assignee import handover_without_specialist, image_data_urls
 from app.services.outbound_block import customer_outbound_blocked, is_outbound_blocked
 from app.services.role_contract import (
@@ -62,6 +69,7 @@ from app.services.db_services import (
     get_sender_role,
     note_phone_runs,
     search_properties,
+    update_customer_by_exact_id,
 )
 from app.services.document_parser import extract_text_from_document
 from app.services.lead_handover import dispatch_hot_lead_handover
@@ -84,6 +92,29 @@ logger = logging.getLogger(__name__)
 
 PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
+
+
+def _temp_rank(value: str) -> int:
+    return {"cold": 0, "warm": 1, "hot": 2}.get(str(value or "").strip().lower(), -1)
+
+
+def _canonical_temp(value: str) -> str:
+    cleaned = str(value or "").strip().lower()
+    return {"hot": "Hot", "warm": "Warm", "cold": "Cold"}.get(cleaned, str(value or ""))
+
+
+def _stored_lead_temp(session: dict, customer: Any) -> str:
+    meta = getattr(customer, "metadata_json", None) if customer is not None else None
+    if not isinstance(meta, dict):
+        meta = {}
+    for source in (
+        (session or {}).get("lead_temp"),
+        (session or {}).get("locked_lead_temp"),
+        meta.get("lead_temp"),
+    ):
+        if source:
+            return str(source)
+    return ""
 
 
 def cap_unmatched_sign_temperature(lead_temp: str, photo_no_match: bool) -> str:
@@ -788,7 +819,22 @@ class ConversationQueueProcessor:
                 else convo_data.get("inbox_id")
             ),
         )
-        phone_number = identity["customer_id"]
+        meta_sender = convo_data.get("meta", {}).get("sender", {}) if isinstance(convo_data.get("meta"), dict) else {}
+        username = whatsapp_username(contact_info) or whatsapp_username(meta_sender)
+        adopted_id = None
+        if identity.get("phone_e164") and identity.get("chatwoot_contact_id") not in (None, ""):
+            try:
+                adopted = adopt_phone_identity(
+                    contact_id=identity.get("chatwoot_contact_id"),
+                    phone=identity.get("phone_e164"),
+                    contact_name=contact_name,
+                    conversation_id=conversation_id,
+                    whatsapp_username=username,
+                )
+                adopted_id = (adopted or {}).get("customer_id")
+            except Exception as exc:
+                logger.warning("Could not adopt phone for contact %s: %s", identity.get("chatwoot_contact_id"), exc)
+        phone_number = adopted_id or identity["customer_id"]
         session_id = convo_data.get("uuid") or convo_data.get("session_id") or "Unknown"
 
         is_staging_env = (
@@ -811,20 +857,41 @@ class ConversationQueueProcessor:
             "inbox_id": inbox_id_val,
             "contact_id": identity.get("chatwoot_contact_id") or contact_info.get("id"),
             "environment": "staging" if is_staging_env else "production",
-            "phone_missing": bool(identity.get("phone_missing")),
+            "phone_missing": False if identity.get("phone_e164") else bool(identity.get("phone_missing")),
             "source_id_kind": identity.get("source_id_kind") or identity.get("kind"),
             "identity_kind": identity.get("kind"),
         }
-        if identity.get("phone_missing"):
+        if username:
+            metadata["whatsapp_username"] = username
+        if identity.get("chatwoot_contact_id") not in (None, ""):
+            metadata["chatwoot_contact_id"] = identity.get("chatwoot_contact_id")
+        if identity.get("phone_missing") and not identity.get("phone_e164"):
             metadata["chatwoot_contact_id"] = identity.get("chatwoot_contact_id")
 
-        customer = get_or_create_customer(
-            phone_number=phone_number,
-            contact_name=contact_name,
-            email=email,
-            conversation_id=conversation_id,
-            metadata=metadata,
-        )
+        if adopted_id:
+            customer = update_customer_by_exact_id(
+                phone_number,
+                contact_name=contact_name,
+                email=email,
+                conversation_id=conversation_id,
+                metadata=metadata,
+            )
+            if customer is None:
+                customer = get_or_create_customer(
+                    phone_number=phone_number,
+                    contact_name=contact_name,
+                    email=email,
+                    conversation_id=conversation_id,
+                    metadata=metadata,
+                )
+        else:
+            customer = get_or_create_customer(
+                phone_number=phone_number,
+                contact_name=contact_name,
+                email=email,
+                conversation_id=conversation_id,
+                metadata=metadata,
+            )
 
         if customer and latest_doc_struct:
             try:
@@ -1178,6 +1245,10 @@ class ConversationQueueProcessor:
             if not was_already_handed_over:
                 session["turn_intent"] = turn_intent
 
+            low_signal = is_low_signal_turn(final_prompt_text, combined_images)
+            prior_agent = session.get("current_agent")
+            prior_category = (session.get("collected_data") or {}).get("customer_category")
+
             agent_result = process_persona_state_machine(
                 phone_number,
                 final_prompt_text,
@@ -1190,6 +1261,18 @@ class ConversationQueueProcessor:
                 turn_intent=turn_intent,
             )
             session = agent_result.get("updated_session", session)
+            if low_signal and prior_agent:
+                session["current_agent"] = prior_agent
+                if prior_category is not None:
+                    session.setdefault("collected_data", {})["customer_category"] = prior_category
+            if session.pop("_hold_photo_handover", None) or agent_result.get("photo_followup"):
+                agent_result["photo_followup"] = True
+                if agent_result.get("handover_reason") != "photo_no_match":
+                    agent_result["handover"] = False
+                    agent_result["handover_reason"] = None
+                    session["handover"] = False
+            if low_signal or agent_result.get("low_signal_turn"):
+                session["low_signal_turn"] = True
 
             if was_already_handed_over or agent_result.get("post_handover_concierge"):
                 intent = str(
@@ -1355,6 +1438,13 @@ class ConversationQueueProcessor:
                     language=session.get("language"),
                 )
 
+            if session.get("low_signal_turn"):
+                previous = _stored_lead_temp(session, customer)
+                if previous and _temp_rank(lead_temp) < _temp_rank(previous):
+                    lead_temp = _canonical_temp(previous)
+                if lead_temp:
+                    session["lead_temp"] = lead_temp
+
             SessionManager.save_session(phone_number, session)
 
         return (
@@ -1393,7 +1483,7 @@ class ConversationQueueProcessor:
                 {
                     "role": "user",
                     "content": (
-                        f"Customer: {contact_name}, Phone: {phone_number}\n"
+                        f"Customer: {contact_name}, Phone: {alert_phone_label(phone_number, (getattr(customer, 'metadata_json', None) or {}).get('whatsapp_username'))}\n"
                         f"Latest message: {final_prompt_text}\n"
                         f"Collected data: {json.dumps(session.get('collected_data', {}))}\n"
                         f"Current workflow: {intent}\n"
@@ -1568,7 +1658,8 @@ class ConversationQueueProcessor:
             handover_result = dispatch_hot_lead_handover(
                 conversation_id=conversation_id,
                 customer_name=contact_name,
-                customer_phone=phone_number,
+                customer_phone=to_e164(phone_number) or "",
+                whatsapp_username=(metadata or {}).get("whatsapp_username"),
                 intent=intent,
                 location=location,
                 property_type=property_type,
@@ -1692,6 +1783,7 @@ class ConversationQueueProcessor:
         keep_photo_handover_labels: bool = False,
         photo_handover_in_place: bool = False,
         admin_alert_sent_at: Optional[str] = None,
+        low_signal_turn: bool = False,
     ) -> None:
         """
         Persists customer lead temperature, handover_completed/bypass_ai state, assigned agent, and applies conversation priority/labels.
@@ -1703,6 +1795,10 @@ class ConversationQueueProcessor:
                 if db_cust:
                     meta = db_cust.metadata_json.copy() if db_cust.metadata_json else {}
                     if not is_post_handover_concierge:
+                        if low_signal_turn:
+                            existing = str(meta.get("lead_temp") or "")
+                            if existing and _temp_rank(lead_temp) < _temp_rank(existing):
+                                lead_temp = _canonical_temp(existing)
                         meta["lead_temp"] = lead_temp
                     if handover_initiated and not (photo_no_match and not assignment_verified):
                         meta["bypass_ai"] = True
@@ -1741,7 +1837,7 @@ class ConversationQueueProcessor:
             finally:
                 db.close()
 
-        if is_post_handover_concierge:
+        if is_post_handover_concierge or low_signal_turn:
             return
 
         labels_to_apply = []
@@ -2007,7 +2103,8 @@ class ConversationQueueProcessor:
                 note=note,
                 photo_urls=image_data_urls(messages),
                 customer_name=contact_name,
-                customer_phone="" if (metadata or {}).get("phone_missing") else phone_number,
+                customer_phone=to_e164(phone_number) or "",
+                whatsapp_username=(metadata or {}).get("whatsapp_username"),
                 intent=intent,
                 conversation_summary=note,
                 inbox_id=(metadata or {}).get("inbox_id") or 1,
@@ -2019,6 +2116,7 @@ class ConversationQueueProcessor:
             if handover_result and (
                 handover_result.get("assignment_verified")
                 or handover_result.get("unassigned")
+                or handover_result.get("team_assigned")
                 or handover_result.get("alert_skipped")
             ):
                 session["photo_handover_in_place"] = True
@@ -2125,6 +2223,7 @@ class ConversationQueueProcessor:
             ),
             photo_handover_in_place=bool(session.get("photo_handover_in_place")),
             admin_alert_sent_at=session.get("admin_alert_sent_at"),
+            low_signal_turn=bool(session.get("low_signal_turn")),
         )
 
         return {

@@ -406,55 +406,58 @@ def generate_conversation_transcript_pdf(
     meta = conv_details.get("meta", {})
     sender_meta = meta.get("sender", {})
 
+    from app.services.contact_identity import transcript_phone_label, whatsapp_username
+
     contact_name = sender_meta.get("name") or sender_meta.get("available_name")
-    phone_number = sender_meta.get("phone_number") or sender_meta.get("identifier")
     email = sender_meta.get("email")
     inbox_id = conv_details.get("inbox_id")
+    label_sender = sender_meta if isinstance(sender_meta, dict) else {}
 
-    # Fallback extraction from incoming messages payload if conversation meta was incomplete
-    if not contact_name or not phone_number:
+    if not contact_name or transcript_phone_label(label_sender) == "no number":
         for msg in messages:
             m_type = msg.get("message_type")
             if m_type in [0, "0", "incoming"]:
                 s = msg.get("sender") or {}
                 if not contact_name:
                     contact_name = s.get("name") or s.get("available_name")
-                if not phone_number:
-                    phone_number = s.get("phone_number") or s.get("identifier")
+                if transcript_phone_label(label_sender) == "no number" and transcript_phone_label(s) != "no number":
+                    label_sender = s
                 if not email:
                     email = s.get("email")
-                if contact_name and phone_number:
+                if contact_name and transcript_phone_label(label_sender) != "no number":
                     break
 
-    # Fallback lookup from database Customer table if available
-    if not contact_name or not phone_number:
+    cust = None
+    if not contact_name or transcript_phone_label(label_sender) == "no number":
         try:
             from app.db.models import SessionLocal, Customer
             db = SessionLocal()
             try:
-                cust = None
-                if phone_number:
-                    cust = db.query(Customer).filter(Customer.id == phone_number).first()
-                if not cust:
-                    # Scan customers whose conversation_ids include this conversation
-                    all_custs = db.query(Customer).all()
-                    for c in all_custs:
-                        c_ids = c.conversation_ids or []
-                        if conversation_id in c_ids or str(conversation_id) in [str(x) for x in c_ids]:
-                            cust = c
-                            break
+                all_custs = db.query(Customer).all()
+                for c in all_custs:
+                    c_ids = c.conversation_ids or []
+                    if conversation_id in c_ids or str(conversation_id) in [str(x) for x in c_ids]:
+                        cust = c
+                        break
                 if cust:
                     contact_name = contact_name or cust.contact_name
-                    phone_number = phone_number or cust.id
                     email = email or cust.email
             finally:
                 db.close()
         except Exception as db_err:
             logger.debug(f"DB fallback notice for transcript #{conversation_id}: {db_err}")
 
-    # Set default values for missing contact fields
     contact_name = contact_name or "Valued Client"
-    phone_number = phone_number or "N/A"
+    phone_number = transcript_phone_label(
+        label_sender,
+        customer_id=getattr(cust, "id", None),
+        customer_metadata=getattr(cust, "metadata_json", None) or {},
+    )
+    if phone_number == "no number":
+        username = whatsapp_username(label_sender)
+        if not username and cust is not None:
+            username = (getattr(cust, "metadata_json", None) or {}).get("whatsapp_username")
+        phone_number = username or "no number"
     channel_name = f"WhatsApp • Inbox {inbox_id}" if inbox_id else "WhatsApp • Bentong Land"
 
     # 3. Sort messages chronologically (oldest first)

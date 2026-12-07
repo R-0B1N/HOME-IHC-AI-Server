@@ -30,6 +30,7 @@ class CustomerUpdate(BaseModel):
     bypass_ai: Optional[bool] = None
 
 from app.core.auth import require_admin
+from app.services.contact_identity import is_synthetic_customer_id, to_e164
 import os
 
 IS_STAGING = (
@@ -52,9 +53,24 @@ def serialize_customer(c: Customer) -> dict:
         "power_requirements_amp": None,
         "hybrid_opportunity": False
     }
+    e164 = to_e164(c.id)
+    username = meta.get("whatsapp_username") or None
+    phone_missing = bool(meta.get("phone_missing")) or (is_synthetic_customer_id(c.id) and not e164)
+    if e164 and not phone_missing:
+        phone_display = e164
+    elif username:
+        phone_display = username
+    elif phone_missing or is_synthetic_customer_id(c.id):
+        phone_display = "no number"
+    else:
+        phone_display = c.id
     return {
         "id": c.id,
         "phone_number": c.id,
+        "phone_e164": e164,
+        "has_phone": bool(e164) and not phone_missing,
+        "whatsapp_username": username,
+        "phone_display": phone_display,
         "contact_name": c.contact_name,
         "email": c.email,
         "country": c.country,
@@ -190,28 +206,35 @@ def sync_chatwoot(db: Session = Depends(get_db)):
     synced_count = 0
     
     # Fetch first few pages of contacts
+    from app.services.contact_identity import customer_id_from_chatwoot_contact, whatsapp_username
     for page in range(1, 5):
         contacts = get_all_contacts(page=page)
         if not contacts:
             break
             
         for contact in contacts:
-            phone = contact.get("phone_number") or contact.get("identifier")
+            phone = customer_id_from_chatwoot_contact(contact)
             if not phone:
                 continue
                 
             existing = db.query(Customer).filter(Customer.id == phone).first()
             if not existing:
+                sync_meta = {
+                    "chatwoot_contact_id": contact.get("id"),
+                    "source": "chatwoot_sync",
+                }
+                if str(phone).startswith("cw:"):
+                    sync_meta["phone_missing"] = True
+                username = whatsapp_username(contact)
+                if username:
+                    sync_meta["whatsapp_username"] = username
                 new_cust = Customer(
                     id=phone,
                     contact_name=contact.get("name") or "WhatsApp Lead",
                     email=contact.get("email"),
-                    country="Malaysia",
+                    country="Malaysia" if not str(phone).startswith("cw:") else "Unknown",
                     last_interaction=datetime.datetime.utcnow(),
-                    metadata_json={
-                        "chatwoot_contact_id": contact.get("id"),
-                        "source": "chatwoot_sync"
-                    }
+                    metadata_json=sync_meta,
                 )
                 db.add(new_cust)
                 synced_count += 1

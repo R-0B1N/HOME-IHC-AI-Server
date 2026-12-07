@@ -82,16 +82,119 @@ def is_authentication_template(template_name: str) -> bool:
     return bool(_AUTH_TEMPLATE.search(str(template_name or "")))
 
 
+def whatsapp_username(sender: Optional[Dict[str, Any]]) -> Optional[str]:
+    """WhatsApp username from a Chatwoot contact payload. Not a phone and not a BSUID."""
+    if not isinstance(sender, dict):
+        return None
+    attrs = sender.get("additional_attributes") or {}
+    if not isinstance(attrs, dict):
+        attrs = {}
+    raw = attrs.get("social_whatsapp_user_name")
+    if not raw:
+        profiles = attrs.get("social_profiles") or {}
+        if isinstance(profiles, dict):
+            raw = profiles.get("whatsapp")
+    text = str(raw or "").strip().lstrip("@")
+    # Strict ``CC.token`` only. A dotted handle such as ``aina.land`` is a username.
+    if not text or _BSUID.match(text) or is_synthetic_customer_id(text):
+        return None
+    return text
+
+
+def alert_phone_label(value: Any, username: Any = None, *, empty_label: str = "no number") -> str:
+    """Text for a template phone slot or a briefing. Never a ``cw:`` id or a BSUID.
+
+    A real E.164 is kept. Otherwise the WhatsApp username is used. Anything else
+    (blank, ``cw:``, BSUID, the string ``None``) becomes ``empty_label``. An
+    explicit non-phone label such as ``N/A (Admin Simulation)`` is kept.
+    """
+    e164 = to_e164(value)
+    if e164:
+        return e164
+    user = str(username or "").strip().lstrip("@")
+    if user and not _BSUID.match(user) and not is_synthetic_customer_id(user):
+        return user
+    text = str(value or "").strip()
+    if text and not is_synthetic_customer_id(text) and not is_bsuid(text):
+        if text.lower() in {"n/a", "no phone", "no number", "none"}:
+            return empty_label
+        return text
+    return empty_label
+
+
+def graph_customer_destination(value: Any) -> Optional[str]:
+    """E.164 suitable for Graph ``to``. ``cw:`` ids and BSUIDs are not."""
+    if "simulation" in str(value or "").lower():
+        return None
+    return to_e164(value)
+
+
+def customer_id_from_chatwoot_contact(contact: Optional[Dict[str, Any]]) -> Optional[str]:
+    """CRM primary key for a Chatwoot contact.
+
+    E.164 from ``phone_number``, a digit ``identifier``, or a digit
+    ``contact_inboxes.source_id``. A BSUID or other non-E.164 identifier is not
+    a customer id. Phone-less contacts with an id are ``cw:{contact id}``.
+    """
+    if not isinstance(contact, dict):
+        return None
+    phone = to_e164(contact.get("phone_number"))
+    if phone:
+        return phone
+    if is_digit_identifier(contact.get("identifier")):
+        phone = to_e164(contact.get("identifier"))
+        if phone:
+            return phone
+    inboxes = contact.get("contact_inboxes") or []
+    if isinstance(inboxes, list):
+        for inbox in inboxes:
+            if not isinstance(inbox, dict):
+                continue
+            if is_digit_identifier(inbox.get("source_id")):
+                phone = to_e164(inbox.get("source_id"))
+                if phone:
+                    return phone
+    contact_id = contact.get("id")
+    if contact_id in (None, ""):
+        return None
+    return f"cw:{contact_id}"
+
+
+def transcript_phone_label(
+    sender: Optional[Dict[str, Any]] = None,
+    *,
+    customer_id: Any = None,
+    customer_metadata: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Phone line on a transcript. Username or ``no number``, never a BSUID or ``cw:`` id."""
+    sender = sender if isinstance(sender, dict) else {}
+    meta = customer_metadata if isinstance(customer_metadata, dict) else {}
+    username = whatsapp_username(sender) or meta.get("whatsapp_username")
+    e164 = to_e164(sender.get("phone_number"))
+    if not e164 and is_digit_identifier(sender.get("identifier")):
+        e164 = to_e164(sender.get("identifier"))
+    if not e164:
+        e164 = to_e164(customer_id)
+    return alert_phone_label(e164, username)
+
+
 def meta_destination_fields(destination: Any) -> Dict[str, str]:
-    """Cloud API addressing. A BSUID goes in ``recipient``; a phone stays in ``to``."""
+    """Cloud API addressing.
+
+    A BSUID goes in ``recipient``. A real phone stays in ``to`` as digits.
+    A ``cw:`` id or any other non-E.164 value is not a destination: the dict is
+    empty and the caller must skip the send. Digits are not scraped out of a
+    synthetic id, so ``cw:12345678`` never becomes ``to``.
+    """
     text = str(destination or "").strip()
+    if not text or is_synthetic_customer_id(text):
+        return {}
     if is_bsuid(text):
         return {"recipient": text}
     e164 = to_e164(text)
     if e164:
         return {"to": e164[1:]}
-    digits = "".join(ch for ch in text if ch.isdigit())
-    return {"to": digits or text}
+    return {}
 
 
 def log_contact_identity(kind: str) -> None:

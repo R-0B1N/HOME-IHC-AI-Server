@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional, Union
 
 from app.db.models import SessionLocal, User
+from app.services.contact_identity import alert_phone_label, graph_customer_destination
 from app.services.chatwoot import (
     apply_label,
     set_priority,
@@ -23,6 +24,7 @@ from app.services.chatwoot import (
     get_agent_id_by_email,
 )
 from app.services.db_services import get_active_agents_and_employees
+from app.services.general_assignee import notification_recipients, resolve_general_pool
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +86,46 @@ CONFIGURED_PROPERTY_TYPES = [
 ]
 
 DEFAULT_FALLBACK_ADMIN_NUMBERS = ["+601165144931", "+14709202239"]
+
+
+def _phone_match_keys(phone: str) -> set:
+    """Forms that count as the same number for one alert copy.
+
+    Spaces and dashes are ignored. A Malaysian mobile matches its local
+    ``01…`` form, its ``60…`` form, and its ``+60…`` form, which is how
+    Irene's number is already deduped in ``get_admin_recipients``.
+    """
+    compact = re.sub(r"[\s\-().]", "", str(phone or ""))
+    digits = "".join(character for character in compact if character.isdigit())
+    keys = set()
+    if compact:
+        keys.add(compact)
+    if digits:
+        keys.add(digits)
+        keys.add("+" + digits)
+    if digits.startswith("60") and len(digits) >= 11:
+        keys.add("0" + digits[2:])
+    elif digits.startswith("0") and len(digits) >= 10:
+        international = "60" + digits[1:]
+        keys.add(international)
+        keys.add("+" + international)
+    return keys
+
+
+def _append_unique_recipients(base: List[Dict[str, str]], extras: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Keep the existing recipient order. Append a phone only when it is new."""
+    merged = list(base or [])
+    seen = set()
+    for item in merged:
+        seen |= _phone_match_keys(item.get("phone") or "")
+    for item in extras or []:
+        phone = str((item or {}).get("phone") or "").strip()
+        keys = _phone_match_keys(phone)
+        if not phone or not keys or keys & seen:
+            continue
+        seen |= keys
+        merged.append({"phone": phone, "name": (item or {}).get("name") or "Admin"})
+    return merged
 
 _SCORE_PLACEHOLDERS = {
     "",
@@ -316,17 +358,30 @@ class LeadHandoverService:
         self.assign_agent_func = assign_agent_func or assign_agent
         self.get_agent_id_func = get_agent_id_func or get_agent_id_by_email
 
-    def get_admin_recipients(self, db: Optional[Any] = None) -> List[Dict[str, str]]:
+    def get_admin_recipients(
+        self,
+        db: Optional[Any] = None,
+        untagged_only: bool = False,
+    ) -> List[Dict[str, str]]:
         """
-        Dynamically resolves active admin recipients.
-        Irene Leong (+601165144931) is ALWAYS primary at index 0.
-        Followed by all other active admin users from crm_users (role == 'admin', is_active == True).
+        Dynamically resolves admin alert recipients.
+
+        Irene Leong (+601165144931) is always first. The default list then
+        adds every other active admin from crm_users (role == 'admin',
+        is_active == True) and DEFAULT_FALLBACK_ADMIN_NUMBERS.
+
+        Photo no-match and 131026 pass untagged_only=True. That list is Irene,
+        the fallback numbers, then general-pool phones (active, approved,
+        untagged admins, not the AI Agent). It does not add every active admin.
+        Tagged admins are left out. Other callers leave the flag false.
         """
         irene_phone = "+601165144931"
         recipients = [
             {"phone": irene_phone, "name": "Irene Leong (Main Number)"}
         ]
-        
+        if untagged_only:
+            return self._untagged_pool_recipients(recipients, db)
+
         seen_phones = {"+601165144931", "601165144931", "01165144931"}
         
         if db is not None:
@@ -359,6 +414,36 @@ class LeadHandoverService:
                 recipients.append({"phone": fallback_phone, "name": f"Admin ({fallback_phone})"})
                 
         return recipients
+
+    def _untagged_pool_recipients(
+        self,
+        recipients: List[Dict[str, str]],
+        db: Optional[Any],
+    ) -> List[Dict[str, str]]:
+        """Irene, fallback numbers, then general-pool phones. Never tagged admins.
+
+        ``db is None`` does not open a session. The handover caller already
+        resolved the pool and appends those phones. A passed session is
+        filtered with the general-pool rules, not the all-active-admin query.
+        """
+        pool = []
+        if db is not None:
+            try:
+                looked = resolve_general_pool(db)
+            except Exception as exc:
+                logger.warning("Could not query untagged admin users from DB: %s", exc)
+                looked = {"users": [], "error": str(exc)}
+            if not looked.get("error"):
+                pool = [
+                    {"phone": item["phone"], "name": item["name"]}
+                    for item in notification_recipients(looked.get("users") or [])
+                ]
+        fallbacks = [
+            {"phone": phone, "name": f"Admin ({phone})"}
+            for phone in self.default_fallback_admins
+        ]
+        merged = _append_unique_recipients(recipients, fallbacks)
+        return _append_unique_recipients(merged, pool)
 
     def _assign_verified(self, conversation_id, agent) -> bool:
         """True only when Chatwoot resolved the agent's email and assign_agent succeeded."""
@@ -399,20 +484,26 @@ class LeadHandoverService:
         customer_told_unit_check: bool = False,
         handover_active: bool = False,
         alert_already_sent: bool = False,
+        additional_recipients: Optional[List[Dict[str, str]]] = None,
+        untagged_only: bool = False,
+        whatsapp_username: str = "",
+        post_private_note: bool = True,
     ) -> Dict[str, Any]:
         """
         Qualified lead, but no roster member covers this location and type.
 
-        Irene and the existing admin recipient list get a private alert.
+        Irene and the admin recipient list get a private alert.
         The customer conversation is not assigned, no specialist is named,
         and nothing promises that someone will contact the customer.
 
-        Recipients come from get_admin_recipients: Irene Leong is always
-        first (+601165144931, already configured), then active crm_users
-        admins with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS. No phone
-        is invented here. The Chatwoot conversation is not assigned to Irene
-        or to a specialist; there is no assign-to-admin path that would keep
-        the customer reply from naming someone.
+        Recipients come from get_admin_recipients. The default is every
+        active crm_users admin with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS.
+        Photo no-match and 131026 pass untagged_only=True so the general pool
+        replaces that all-admin query. Irene Leong stays first
+        (+601165144931). No phone is invented here. The Chatwoot conversation
+        is not assigned to Irene or to a specialist; there is no
+        assign-to-admin path that would keep the customer reply from naming
+        someone.
         """
         if admin_alert_should_suppress(conversation_id, handover_active, alert_already_sent):
             remember_admin_alert(conversation_id)
@@ -439,7 +530,9 @@ class LeadHandoverService:
                 "primary_agent_name": "",
                 "primary_agent_phone": "",
             }
-        admin_list = self.get_admin_recipients(db=db)
+        admin_list = self.get_admin_recipients(db=db, untagged_only=untagged_only)
+        if additional_recipients:
+            admin_list = _append_unique_recipients(admin_list, additional_recipients)
         if customer_told_unit_check:
             promise_line = (
                 "The customer was told we will check this unit and update them in this chat."
@@ -460,7 +553,7 @@ class LeadHandoverService:
             "No specialist was named. "
             f"{promise_line}"
         )
-        if conversation_id:
+        if conversation_id and post_private_note:
             try:
                 self.send_private_note_func(conversation_id, note)
             except Exception as exc:
@@ -472,7 +565,7 @@ class LeadHandoverService:
             summary_with_remark = summary_with_remark[:497] + "..."
 
         safe_customer_name = (customer_name or "").strip() or "Valued Customer"
-        safe_customer_phone = (customer_phone or "").strip() or "N/A"
+        safe_customer_phone = alert_phone_label(customer_phone, whatsapp_username)
         safe_intent = (intent or "").strip().upper() or "BUYER"
         safe_location = str(location or "").strip() or "Not Specified"
         safe_property_type = str(property_type or "").strip() or "General Inquiry"
@@ -626,6 +719,7 @@ class LeadHandoverService:
             conversation_id_or_data = conversation_id
 
         admin_only = kwargs.get("admin_only", False)
+        whatsapp_username = kwargs.get("whatsapp_username") or ""
         customer_told_unit_check = bool(kwargs.get("customer_told_unit_check"))
         handover_active = bool(kwargs.get("handover_active"))
         alert_already_sent = bool(kwargs.get("alert_already_sent"))
@@ -669,6 +763,8 @@ class LeadHandoverService:
             )
             handover_active = handover_active or bool(lead_data.get("handover_active"))
             alert_already_sent = alert_already_sent or bool(lead_data.get("alert_already_sent"))
+            if not whatsapp_username:
+                whatsapp_username = lead_data.get("whatsapp_username") or ""
         else:
             conversation_id = conversation_id_or_data
 
@@ -833,6 +929,7 @@ class LeadHandoverService:
                         customer_told_unit_check=customer_told_unit_check,
                         handover_active=handover_active,
                         alert_already_sent=alert_already_sent,
+                        whatsapp_username=whatsapp_username,
                     )
                 top_score = max(c["score"] for c in eligible)
                 top_candidates = [c for c in eligible if c["score"] == top_score]
@@ -909,10 +1006,10 @@ class LeadHandoverService:
                     summary_with_remark = summary_with_remark[:497] + "..."
 
                 safe_customer_name = (customer_name or "").strip() or "Valued Customer"
-                safe_customer_phone = (
-                    (customer_phone or "").strip()
-                    if (customer_phone and customer_phone.strip())
-                    else "N/A (Admin Simulation)"
+                safe_customer_phone = alert_phone_label(
+                    customer_phone,
+                    whatsapp_username,
+                    empty_label="N/A (Admin Simulation)" if admin_only else "no number",
                 )
                 safe_intent = (intent or "").strip().upper() or "BUYER"
                 safe_location = str(location or "").strip() or "Not Specified"
@@ -983,17 +1080,12 @@ class LeadHandoverService:
                 (routed_targets[0] if routed_targets else None)
             )
 
-            # 2. Attach primary contact card to customer once (skip for simulation / non-phone)
-            clean_cust_digits = "".join(ch for ch in str(customer_phone or "") if ch.isdigit())
-            is_real_customer_phone = (
-                len(clean_cust_digits) >= 8
-                and not admin_only
-                and "simulation" not in str(customer_phone or "").lower()
-            )
-            if is_real_customer_phone and primary_target:
+            # 2. Attach primary contact card only to a real E.164. cw: ids never become Graph `to`.
+            graph_phone = graph_customer_destination(customer_phone)
+            if graph_phone and not admin_only and primary_target:
                 self.send_contact_func(
                     inbox_id=inbox_id,
-                    to_phone=customer_phone,
+                    to_phone=graph_phone,
                     contact_name=primary_target["name"],
                     contact_phone=primary_target["phone"],
                     override_phone_number_id=template_phone_number_id,
@@ -1021,14 +1113,12 @@ class LeadHandoverService:
                     logger.warning(f"Could not assign Chatwoot agent for conv {conversation_id}: {ae}")
 
             # 4. Persist assigned agent & locked post-handover state to Customer metadata in DB if available
-            if customer_phone and primary_target and db is not None:
+            if graph_phone and primary_target and db is not None:
                 try:
                     from app.db.models import Customer
-                    clean_phone = customer_phone.replace("+", "").replace(" ", "").replace("-", "")
                     cust = db.query(Customer).filter(
-                        (Customer.id == clean_phone)
-                        | (Customer.id == f"+{clean_phone}")
-                        | (Customer.id.like(f"%{clean_phone}%"))
+                        (Customer.id == graph_phone)
+                        | (Customer.id == graph_phone[1:])
                     ).first()
                     if cust:
                         c_meta = cust.metadata_json.copy() if cust.metadata_json else {}
@@ -1087,7 +1177,7 @@ class LeadHandoverService:
 
             private_note_text = (
                 f"🔥 **HOT LEAD / HUMAN HANDOVER TRIGGERED**\n\n"
-                f"👤 **Customer**: {customer_name} ({customer_phone})\n"
+                f"👤 **Customer**: {customer_name} ({alert_phone_label(customer_phone, whatsapp_username)})\n"
                 f"🎯 **Intent**: {intent.upper()}\n"
                 f"📍 **Location**: {location}\n"
                 f"🏡 **Property Type**: {property_type}\n"

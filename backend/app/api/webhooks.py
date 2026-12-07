@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import datetime
 import logging
 import hmac
 import hashlib
@@ -185,35 +186,12 @@ async def chatwoot_webhook(request: Request):
         return {"status": "ignored", "reason": f"metadata event {event_name} not handled"}
 
     if event_name == "contact_updated":
-        # Sync manual_bypass_ai flag from Chatwoot custom attributes ONLY if bypass_ai is explicitly present in payload
-        custom_attributes = payload.get("custom_attributes") or {}
-        phone_number = payload.get("phone_number")
-        
-        if phone_number and "bypass_ai" in custom_attributes:
-            bypass_ai_val = bool(custom_attributes.get("bypass_ai"))
-            if phone_number.startswith('+'):
-                phone_number = phone_number[1:]
-                
-            from app.db.models import SessionLocal, Customer
-            db = SessionLocal()
-            try:
-                customer = db.query(Customer).filter((Customer.id == phone_number) | (Customer.id.like(f"%{phone_number}%"))).first()
-                if customer:
-                    meta = dict(customer.metadata_json or {})
-                    meta["manual_bypass_ai"] = bypass_ai_val
-                    meta["bypass_ai"] = bypass_ai_val
-                    customer.metadata_json = meta
-                    try:
-                        from sqlalchemy.orm.attributes import flag_modified
-                        flag_modified(customer, "metadata_json")
-                    except Exception:
-                        pass
-                    db.commit()
-                    logger.info(f"Synced manual_bypass_ai={bypass_ai_val} for {phone_number} from Chatwoot")
-            except Exception as e:
-                logger.error(f"Failed to sync bypass_ai: {e}")
-            finally:
-                db.close()
+        # Adopt a newly shared phone onto cw:{id}, then sync bypass_ai even when phone is null.
+        try:
+            from app.services.contact_merge import handle_contact_updated
+            handle_contact_updated(payload)
+        except Exception as e:
+            logger.error(f"Failed to sync contact_updated: {e}")
         
         return {"status": "contact_updated_processed"}
 
@@ -248,8 +226,23 @@ async def chatwoot_webhook(request: Request):
                 args = content.split()
                 should_send_customer = "send" in args
                 
-                contact_info = conversation.get("meta", {}).get("sender", {}) or payload.get("sender", {})
-                phone = contact_info.get("phone_number") or ""
+                from app.services.contact_identity import (
+                    alert_phone_label,
+                    resolve_contact_identity,
+                    to_e164,
+                    whatsapp_username,
+                )
+                contact_info = conversation.get("meta", {}).get("sender", {}) or payload.get("sender", {}) or {}
+                if not isinstance(contact_info, dict):
+                    contact_info = {}
+                identity = resolve_contact_identity(
+                    sender=contact_info,
+                    conversation=conversation if isinstance(conversation, dict) else {},
+                    conversation_id=conversation_id,
+                )
+                username = whatsapp_username(contact_info)
+                display_phone = alert_phone_label(identity.get("phone_e164"), username)
+                phone = to_e164(identity.get("phone_e164")) or ""
                 cust_name = contact_info.get("name") or "Customer"
                 
                 # Fetch next sequential form number from database (Item a)
@@ -259,9 +252,7 @@ async def chatwoot_webhook(request: Request):
                     db = SessionLocal()
                     try:
                         form_no = get_next_form_number(db)
-                        if phone:
-                            clean_phone = phone.replace("+", "").replace(" ", "").replace("-", "")
-                            cust = db.query(Customer).filter((Customer.id == clean_phone) | (Customer.id.like(f"%{clean_phone}%"))).first()
+                        cust = db.query(Customer).filter(Customer.id == identity["customer_id"]).first()
                     finally:
                         db.close()
                 except Exception as dbe:
@@ -304,7 +295,7 @@ async def chatwoot_webhook(request: Request):
                         if not existing_form:
                             new_ack = AcknowledgementForm(
                                 form_no=form_no,
-                                customer_id=phone or cust_name,
+                                customer_id=cust.id if cust is not None else None,
                                 viewing_date=datetime.datetime.utcnow(),
                                 status="PENDING_SIGNATURE",
                                 file_path=dispatch_path,
@@ -334,6 +325,17 @@ async def chatwoot_webhook(request: Request):
                     except Exception as fe:
                         logger.warning(f"Could not read dispatch file {dispatch_path}: {fe}")
 
+                if should_send_customer and not phone:
+                    send_private_note(
+                        conversation_id,
+                        f"Cannot send the acknowledgement to {cust_name}: no number on this contact.",
+                    )
+                    return {
+                        "status": "command_executed",
+                        "command": "/acknowledgement",
+                        "whatsapp_sent": False,
+                    }
+
                 if should_send_customer:
                     if file_bytes:
                         send_message_with_attachment(
@@ -355,7 +357,7 @@ async def chatwoot_webhook(request: Request):
                     note_msg = (
                         f"📄 **Customer Property Viewing Acknowledgement Generated**\n\n"
                         f"• **Form No**: {form_no}\n"
-                        f"• **Customer**: {cust_name} ({phone})\n"
+                        f"• **Customer**: {cust_name} ({display_phone})\n"
                         f"• **View Inline**: [Open PDF Preview]({view_url})\n"
                         f"• **Direct Download**: [Download File]({download_url})\n\n"
                         f"💡 *To dispatch directly to customer on WhatsApp, reply with: `/acknowledgement send`*"
@@ -507,7 +509,6 @@ async def chatwoot_webhook(request: Request):
                 return {"status": "command_executed", "command": "/transcript"}
 
             elif content.startswith("/reset"):
-                from datetime import datetime, timezone
                 from app.services.session_manager import SessionManager
                 from app.services.chatwoot import send_private_note, get_conversation_details
                 from app.db.models import SessionLocal, Customer
@@ -532,11 +533,9 @@ async def chatwoot_webhook(request: Request):
                     redis_client.set(f"convo_reset_at_{conversation_id}", str(reset_now), ex=604800)
                     redis_client.delete(f"convo_active_{conversation_id}")
                     redis_client.delete(f"convo_queue_{conversation_id}")
-                    if phone:
-                        SessionManager.reset_session(phone)
-                        clean_phone = phone.replace("+", "").replace(" ", "").replace("-", "")
-                        SessionManager.reset_session(clean_phone)
-                        SessionManager.reset_session(f"+{clean_phone}")
+                    from app.services.contact_merge import session_ids_for_reset
+                    for session_id in session_ids_for_reset(conversation, phone):
+                        SessionManager.reset_session(session_id)
                 except Exception as rerr:
                     logger.warning(f"Could not clear Redis session (Redis may be offline): {rerr}")
                 
@@ -545,9 +544,16 @@ async def chatwoot_webhook(request: Request):
                     db = SessionLocal()
                     try:
                         cust = None
-                        if phone:
-                            clean_p = phone.replace("+", "").replace(" ", "").replace("-", "")
-                            cust = db.query(Customer).filter((Customer.id == clean_p) | (Customer.id.like(f"%{clean_p}%"))).first()
+                        sender_id = (contact_info or {}).get("id")
+                        if sender_id not in (None, ""):
+                            cust = db.query(Customer).filter(Customer.id == f"cw:{sender_id}").first()
+                        if not cust and phone:
+                            from app.services.contact_identity import to_e164
+                            e164_phone = to_e164(phone)
+                            if e164_phone:
+                                cust = db.query(Customer).filter(
+                                    (Customer.id == e164_phone) | (Customer.id == e164_phone[1:])
+                                ).first()
                         if not cust:
                             cust = db.query(Customer).filter(Customer.conversation_ids.contains([conversation_id])).first()
                         
@@ -573,7 +579,7 @@ async def chatwoot_webhook(request: Request):
                             meta["presented_properties"] = []
                             meta["shortlisted_properties"] = []
                             meta["viewing_acknowledgement"] = None
-                            meta["last_reset_at"] = datetime.now(timezone.utc).isoformat()
+                            meta["last_reset_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                             cust.metadata_json = meta
                             try:
                                 from sqlalchemy.orm.attributes import flag_modified
