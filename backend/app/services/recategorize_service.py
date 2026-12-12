@@ -2,7 +2,9 @@
 Server-side recategorization.
 
 ``dry_run`` (the default) reads customers and Chatwoot with GET only, writes a
-CSV and an xlsx under the reports directory, and does not commit or relabel.
+CSV, an xlsx, and a summary JSON under the reports directory, and does not
+commit or relabel. A report preview reads that CSV and writes one DRY RUN
+workbook. It does not commit, relabel, or send.
 ``apply`` requires conversation ids accepted from that dry-run. It snapshots
 metadata and the full label list first, merges only the managed labels, locks
 the category, and clears the Redis session. ``rollback`` restores a batch.
@@ -21,6 +23,7 @@ import uuid
 from types import SimpleNamespace
 
 from app.services.customer_classification import (
+    CANONICAL_CATEGORIES,
     MANAGED_LABELS,
     canonical_category_name,
     classify_transcript,
@@ -43,6 +46,8 @@ CSV_COLUMNS = [
     "proposed_category",
     "proposed_temperature",
     "proposed_labels",
+    "label_adds",
+    "label_removes",
     "confidence",
     "evidence_quote",
     "reason",
@@ -118,6 +123,19 @@ def merge_labels(existing, category: str, temperature: str) -> list:
     return kept
 
 
+def label_changes(existing, category: str, temperature: str):
+    """Labels an apply would add and remove. This function does not write them."""
+    current = []
+    for label in existing or []:
+        text = str(label).strip()
+        if text and text not in current:
+            current.append(text)
+    merged = merge_labels(current, category or "uncertain", temperature or "uncertain")
+    adds = [label for label in merged if label not in current]
+    removes = [label for label in current if label not in merged]
+    return adds, removes
+
+
 def transcript_hash(texts) -> str:
     payload = "\n".join(texts or []).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -184,16 +202,22 @@ def _row(customer, conversation_id, classification, details) -> dict:
     current = stored_category(metadata)
     canonical_current = canonical_category_name(current) if current else ""
     proposed = classification or {}
+    proposed_category = proposed.get("category", "uncertain")
+    proposed_temperature = proposed.get("temperature", "uncertain")
+    current_labels = _labels_of(details or {})
+    adds, removes = label_changes(current_labels, proposed_category, proposed_temperature)
     return {
         "conversation_id": "" if conversation_id is None else str(conversation_id),
         "contact": getattr(customer, "contact_name", None) or "",
         "phone_masked": mask_phone(str(getattr(customer, "id", "") or "")),
         "current_category": current,
         "current_temperature": stored_temperature(metadata),
-        "current_labels": "|".join(_labels_of(details or {})),
-        "proposed_category": proposed.get("category", "uncertain"),
-        "proposed_temperature": proposed.get("temperature", "uncertain"),
+        "current_labels": "|".join(current_labels),
+        "proposed_category": proposed_category,
+        "proposed_temperature": proposed_temperature,
         "proposed_labels": "|".join(proposed.get("proposed_labels") or []),
+        "label_adds": "|".join(adds),
+        "label_removes": "|".join(removes),
         "confidence": proposed.get("confidence", "low"),
         "evidence_quote": proposed.get("evidence_quote", ""),
         "reason": proposed.get("reason", ""),
@@ -205,12 +229,99 @@ def _row(customer, conversation_id, classification, details) -> dict:
     }
 
 
+_TEMPERATURES = ("hot", "warm", "cold", "uncertain")
+
+
+def _pipe(values) -> str:
+    return "|".join(str(item) for item in (values or []) if str(item).strip())
+
+
+def _unpipe(value) -> list:
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item).strip()]
+    return [part for part in str(value or "").split("|") if part]
+
+
+def row_label_delta(row) -> tuple:
+    """Use CSV label columns when the file has them. Older files are recomputed."""
+    if "label_adds" in row or "label_removes" in row:
+        return _unpipe(row.get("label_adds")), _unpipe(row.get("label_removes"))
+    return label_changes(
+        _unpipe(row.get("current_labels")),
+        row.get("proposed_category") or "uncertain",
+        row.get("proposed_temperature") or "uncertain",
+    )
+
+
+def build_dry_run_summary(rows, sample_limit: int = 5) -> dict:
+    """
+    Counts per category and temperature, label add/remove totals, a short
+    sample of each category, and every uncertain row with its reason.
+    """
+    categories = list(CANONICAL_CATEGORIES)
+    matrix = {category: {temperature: 0 for temperature in _TEMPERATURES} for category in categories}
+    flat = {}
+    adds_total = 0
+    removes_total = 0
+    rows_with_adds = 0
+    rows_with_removes = 0
+    samples = {category: [] for category in categories}
+    uncertain_rows = []
+    for row in rows or []:
+        category = canonical_category_name(row.get("proposed_category") or "uncertain")
+        if category not in matrix:
+            category = "uncertain"
+        raw_temp = str(row.get("proposed_temperature") or "uncertain").strip().lower()
+        temperature = raw_temp if raw_temp in _TEMPERATURES else "uncertain"
+        matrix[category][temperature] += 1
+        key = f"{category}|{temperature}"
+        flat[key] = flat.get(key, 0) + 1
+        adds, removes = row_label_delta(row)
+        adds_total += len(adds)
+        removes_total += len(removes)
+        if adds:
+            rows_with_adds += 1
+        if removes:
+            rows_with_removes += 1
+        sample = {
+            "conversation_id": row.get("conversation_id") or "",
+            "contact": row.get("contact") or "",
+            "proposed_category": category,
+            "proposed_temperature": temperature,
+            "confidence": row.get("confidence") or "",
+            "reason": row.get("reason") or "",
+            "label_adds": _pipe(adds),
+            "label_removes": _pipe(removes),
+        }
+        if len(samples[category]) < sample_limit:
+            samples[category].append(sample)
+        if category == "uncertain":
+            uncertain_rows.append({
+                "conversation_id": sample["conversation_id"],
+                "contact": sample["contact"],
+                "reason": sample["reason"],
+                "confidence": sample["confidence"],
+                "evidence_quote": row.get("evidence_quote") or "",
+                "proposed_temperature": temperature,
+            })
+    return {
+        "row_count": len(rows or []),
+        "counts": flat,
+        "by_category_temperature": matrix,
+        "label_change_counts": {
+            "adds": adds_total,
+            "removes": removes_total,
+            "rows_with_adds": rows_with_adds,
+            "rows_with_removes": rows_with_removes,
+        },
+        "samples": samples,
+        "uncertain": uncertain_rows,
+    }
+
+
 def summarize(rows) -> dict:
-    counts = {}
-    for row in rows:
-        key = f"{row.get('proposed_category') or 'uncertain'}|{row.get('proposed_temperature') or 'uncertain'}"
-        counts[key] = counts.get(key, 0) + 1
-    return counts
+    """Summary stored on the dry-run job and returned by the status API."""
+    return build_dry_run_summary(rows)
 
 
 def write_csv(path: str, rows, append: bool = False) -> None:
@@ -332,8 +443,9 @@ def execute_dry_run(
     page_size: int = PAGE_SIZE,
 ) -> dict:
     """
-    Classify and write CSV + xlsx. Does not call a label writer, does not save
-    customers, and does not clear Redis. ``fetch_page`` / ``fetch_details`` must be GET.
+    Classify and write CSV, xlsx, and summary JSON. Does not call a label writer,
+    does not save customers, and does not clear Redis. ``fetch_page`` /
+    ``fetch_details`` must be GET.
     """
     job = store.get_job(batch_id)
     if not job:
@@ -395,13 +507,23 @@ def execute_dry_run(
             checkpoint_json=sorted(processed),
         )
 
-    summary = summarize(rows)
     xlsx_path = job["output_xlsx"]
     # Rebuild the workbook from the CSV so a resumed run includes earlier rows.
     all_rows = _read_csv(csv_path)
     write_xlsx(xlsx_path, all_rows)
+    summary = summarize(all_rows)
+    summary_path = summary_json_path_for(csv_path)
+    summary["summary_json_path"] = summary_path
+    _write_summary_json(summary_path, summary)
     store.update_job(batch_id, status="completed", summary_json=summary, done=produced)
-    return {"batch_id": batch_id, "rows": rows, "summary": summary, "output_csv": csv_path, "output_xlsx": xlsx_path}
+    return {
+        "batch_id": batch_id,
+        "rows": rows,
+        "summary": summary,
+        "output_csv": csv_path,
+        "output_xlsx": xlsx_path,
+        "summary_json": summary_path,
+    }
 
 
 def _read_csv(path: str) -> list:
@@ -409,6 +531,109 @@ def _read_csv(path: str) -> list:
         return []
     with open(path, newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
+
+
+def summary_json_path_for(csv_path: str) -> str:
+    root, _ext = os.path.splitext(csv_path)
+    return root + ".summary.json"
+
+
+def _write_summary_json(path: str, summary: dict) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def preview_workbook_path(batch_id: str) -> str:
+    stamp = datetime.datetime.now().strftime("%Y%m%d")
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(batch_id))[:80] or "batch"
+    return os.path.join(output_dir(), f"DRY_RUN_{safe}_weekly_report_{stamp}.xlsx")
+
+
+def overlay_from_rows(rows) -> dict:
+    """conversation id -> proposed category and temperature. Later rows win."""
+    overlay = {}
+    for row in rows or []:
+        conv_id = str(row.get("conversation_id") or "").strip()
+        if not conv_id:
+            continue
+        overlay[conv_id] = {
+            "proposed_category": row.get("proposed_category") or "uncertain",
+            "proposed_temperature": row.get("proposed_temperature") or "uncertain",
+        }
+    return overlay
+
+
+def load_summary_for_job(job: dict) -> dict:
+    """
+    Rich summary for the status API.
+
+    A job written by this code already stores it. An older job stored only
+    ``category|temperature`` counts, so those are rebuilt from the CSV in
+    memory and not written back.
+    """
+    stored = job.get("summary_json") or {}
+    if isinstance(stored, dict) and stored.get("by_category_temperature"):
+        return stored
+    path = job.get("output_csv") or ""
+    if path and os.path.exists(path):
+        return build_dry_run_summary(_read_csv(path))
+    return stored if isinstance(stored, dict) else {}
+
+
+class _CustomerListSession:
+    """Query facade over customers already loaded. Every write raises."""
+
+    def __init__(self, customers):
+        self._customers = list(customers or [])
+
+    def query(self, _model):
+        return self
+
+    def all(self):
+        return list(self._customers)
+
+    def commit(self):
+        raise ReadOnlyViolation("report preview refuses to commit")
+
+    def add(self, *_args, **_kwargs):
+        raise ReadOnlyViolation("report preview refuses to add")
+
+    def delete(self, *_args, **_kwargs):
+        raise ReadOnlyViolation("report preview refuses to delete")
+
+    def flush(self, *_args, **_kwargs):
+        raise ReadOnlyViolation("report preview refuses to flush")
+
+    def execute(self, *_args, **_kwargs):
+        raise ReadOnlyViolation("report preview refuses to execute SQL")
+
+
+def write_report_preview(batch_id: str, customers, rows, output_path: str) -> dict:
+    """
+    Weekly workbook using this batch's proposed category and temperature.
+
+    The overlay is applied to copied metadata. ``output_path`` is the only
+    write. Customers, Chatwoot, Redis, and WhatsApp are not touched.
+    """
+    from app.services.reporting import ConsolidatedWeeklyReportGenerator
+
+    summary = build_dry_run_summary(rows)
+    generator = ConsolidatedWeeklyReportGenerator(
+        output_dir=os.path.dirname(os.path.abspath(output_path)) or "."
+    )
+    result = generator.generate_dry_run_preview(
+        db_session=_CustomerListSession(customers),
+        overlay=overlay_from_rows(rows),
+        output_path=output_path,
+        batch_id=batch_id,
+        label_change_counts=summary.get("label_change_counts") or {},
+        uncertain_rows=summary.get("uncertain") or [],
+        samples=summary.get("samples") or {},
+    )
+    result["summary"] = summary
+    return result
 
 
 def execute_apply(
