@@ -11,6 +11,7 @@ if backend_dir not in sys.path:
 
 from app.services.conversation_simulator import (
     MemoryRedis,
+    SimulatorInputError,
     SimulatorRefused,
     load_scenario,
     run_scenario,
@@ -42,8 +43,8 @@ class SimulatorGateTests(unittest.TestCase):
 
     def test_refuses_a_real_conversation_id(self):
         with patch.dict(os.environ, {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "1"}):
-            with self.assertRaises(SimulatorRefused):
-                run_scenario({"name": "bad", "conversation_id": 330, "turns": []})
+            with self.assertRaises(SimulatorInputError):
+                run_scenario({"name": "bad", "conversation_id": 330, "turns": []}, redis_client=MemoryRedis())
 
     def test_scenario_files_exist(self):
         expected = [
@@ -91,3 +92,144 @@ class SimulatorPauseTests(unittest.TestCase):
         self.assertEqual(report["turns"][1]["reply"], "")
         self.assertTrue(report["phone"].startswith("+60000"))
         self.assertNotIn("60129663589", report["markdown"])
+
+
+class SimulatorContinuationTests(unittest.TestCase):
+    def _env(self):
+        return {
+            "ENVIRONMENT": "staging",
+            "SIMULATOR_ENABLED": "1",
+            "STAGING_INBOX_ID": "4",
+            "CHATWOOT_WEBHOOK_SECRET": "",
+            "HUMAN_PAUSE_MINUTES": "120",
+        }
+
+    def test_conv_id_continues_the_same_simulated_contact(self):
+        store = MemoryRedis()
+        with patch.dict(os.environ, self._env(), clear=False):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            first = run_scenario(
+                {"name": "buyer", "turns": [{"role": "customer", "text": "hello from the sim"}]},
+                redis_client=store,
+            )
+            second = run_scenario(
+                {
+                    "conv_id": first["conversation_id"],
+                    "turns": [{"role": "customer", "text": "second turn"}],
+                },
+                redis_client=store,
+            )
+        self.assertEqual(second["conversation_id"], first["conversation_id"])
+        self.assertEqual(second["phone"], first["phone"])
+        self.assertTrue(second["contact_name"].startswith("SIMULATED "))
+        transcript = store.get(f"sim_transcript:{first['conversation_id']}")
+        self.assertIn("hello from the sim", transcript)
+        self.assertIn("second turn", transcript)
+
+    def test_unknown_conv_id_is_rejected(self):
+        with patch.dict(os.environ, self._env(), clear=False):
+            with self.assertRaises(SimulatorInputError):
+                run_scenario({"conv_id": 8000001, "turns": []}, redis_client=MemoryRedis())
+
+    def test_resolve_reopen_and_two_hour_expiry(self):
+        store = MemoryRedis()
+        env = self._env()
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            opened = run_scenario(
+                {"name": "pause", "turns": [{"role": "staff", "name": "Staff", "text": "I have this."}]},
+                redis_client=store,
+            )
+            conv = opened["conversation_id"]
+            still = run_scenario(
+                {"conv_id": conv, "turns": [{"role": "advance_minutes", "minutes": 119}, {"role": "customer", "text": "still paused"}]},
+                redis_client=store,
+            )
+            self.assertEqual(still["turns"][1]["outcome"], "skipped_paused")
+            resumed = run_scenario(
+                {"conv_id": conv, "turns": [{"role": "resolve"}, {"role": "reopen"}, {"role": "customer", "text": "back"}]},
+                redis_client=store,
+            )
+            self.assertNotEqual(resumed["turns"][-1]["outcome"], "skipped_paused")
+            run_scenario(
+                {"conv_id": conv, "turns": [{"role": "staff", "name": "Staff", "text": "pausing again"}]},
+                redis_client=store,
+            )
+            expired = run_scenario(
+                {"conv_id": conv, "turns": [{"role": "advance_minutes", "minutes": 120}, {"role": "customer", "text": "after two hours"}]},
+                redis_client=store,
+            )
+        self.assertEqual(expired["turns"][0]["outcome"], "clock_advanced")
+        self.assertNotEqual(expired["turns"][1]["outcome"], "skipped_paused")
+
+    def test_vision_text_stands_in_for_the_model(self):
+        store = MemoryRedis()
+        with patch.dict(os.environ, self._env(), clear=False):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            report = run_scenario(
+                {
+                    "name": "card",
+                    "turns": [{
+                        "role": "customer",
+                        "text": "",
+                        "images": 1,
+                        "vision_text": "BUSINESS CARD ERA Realtor Irene",
+                    }],
+                },
+                redis_client=store,
+            )
+        self.assertEqual(report["turns"][0]["vision_reads"], 1)
+
+    def test_admin_alert_event_is_masked_after_override_and_dry_run(self):
+        from app.services.alert_safety import send_admin_alert
+        from app.services.outbound_capture import capture_events
+
+        events = []
+        token = capture_events.set(events)
+        try:
+            env = {
+                "ENVIRONMENT": "staging",
+                "ADMIN_ALERTS_DRY_RUN": "1",
+                "ADMIN_ALERT_RECIPIENTS_OVERRIDE": "+60126761818",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                send_admin_alert(lambda **kwargs: (_ for _ in ()).throw(AssertionError("live send")), to_phone="+60126761818")
+                skipped = send_admin_alert(lambda **kwargs: {"messages": [{"id": "x"}]}, to_phone="+601165144931")
+        finally:
+            capture_events.reset(token)
+        self.assertEqual(skipped.get("skipped"), "not_override_recipient")
+        self.assertEqual(events, [{"kind": "admin_alert", "recipient": "…•1818"}])
+
+
+class SimulatorAuthTests(unittest.TestCase):
+    def test_missing_jwt_is_401_and_non_admin_is_403(self):
+        from types import SimpleNamespace
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.simulator import router
+        from app.core.auth import get_current_user
+
+        app = FastAPI()
+        app.include_router(router, prefix="/api/v1/admin")
+        client = TestClient(app)
+        missing = client.post("/api/v1/admin/simulate/turns", json={"turns": []})
+        self.assertEqual(missing.status_code, 401)
+
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="agent", id=2)
+        denied = client.post(
+            "/api/v1/admin/simulate/turns",
+            json={"turns": []},
+            headers={"Authorization": "Bearer not-admin"},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="admin", id=1)
+        with patch.dict(os.environ, {"ENVIRONMENT": "production", "SIMULATOR_ENABLED": "1"}):
+            blocked = client.post("/api/v1/admin/simulate/turns", json={"turns": []})
+        self.assertEqual(blocked.status_code, 403)
+        with patch.dict(os.environ, {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "1"}):
+            bad = client.post("/api/v1/admin/simulate/turns", json={"conv_id": 12, "turns": []})
+        self.assertEqual(bad.status_code, 400)
+        app.dependency_overrides.clear()

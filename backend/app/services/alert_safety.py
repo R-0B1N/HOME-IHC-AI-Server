@@ -138,7 +138,17 @@ def send_admin_alert(send_func: Callable[..., Any], **kwargs) -> Any:
     if override is not None and phone not in override:
         logger.info("admin_alert_skipped_not_override recipient=%s", mask_recipient(phone))
         return {"skipped": "not_override_recipient"}
+    _record_simulated_alert(phone)
     if alerts_dry_run():
         logger.info("admin_alert_dry_run recipient=%s", mask_recipient(phone))
         return {"dry_run": True, "messages": [{"id": "dry-run"}]}
     return send_func(**kwargs)
+
+
+def _record_simulated_alert(phone: str) -> None:
+    """Capture the post-policy recipient for the staging simulator. No-op otherwise."""
+    from app.services.outbound_capture import record
+
+    digits = "".join(character for character in str(phone or "") if character.isdigit())
+    last4 = digits[-4:] if len(digits) >= 4 else digits or "----"
+    record("admin_alert", recipient=f"…•{last4}")

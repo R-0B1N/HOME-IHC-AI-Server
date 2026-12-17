@@ -214,12 +214,21 @@ def _noted_key(conversation_id: int) -> str:
     return PAUSE_NOTED_KEY.format(conversation_id=conversation_id)
 
 
+_pause_now = time.time
+
+
+def set_pause_clock(clock) -> None:
+    """Tests and the simulator inject a clock. Production uses time.time."""
+    global _pause_now
+    _pause_now = clock or time.time
+
+
 def mark_human_pause(redis_client, conversation_id: int) -> bool:
     if not human_takeover_pause_enabled() or not conversation_id:
         return False
     ttl = human_pause_minutes() * 60
     try:
-        redis_client.set(_pause_key(conversation_id), str(time.time()), ex=ttl)
+        redis_client.set(_pause_key(conversation_id), str(_pause_now()), ex=ttl)
         return True
     except Exception as exc:
         logger.warning("Could not set human pause conv=%s: %s", conversation_id, exc)
@@ -246,7 +255,16 @@ def human_pause_active(redis_client, conversation_id: int) -> bool:
         return False
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", errors="ignore")
-    return isinstance(raw, str) and bool(raw.strip())
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        started = float(raw.strip())
+    except ValueError:
+        return True
+    if _pause_now() - started >= human_pause_minutes() * 60:
+        clear_human_pause(redis_client, conversation_id)
+        return False
+    return True
 
 
 def note_pause_once(redis_client, conversation_id: int, note_fn: Optional[Callable[[int, str], Any]] = None) -> bool:
