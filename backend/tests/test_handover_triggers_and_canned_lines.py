@@ -15,6 +15,8 @@ from app.services.human_takeover import note_pause_once, pause_note_text
 from app.services.lead_handover import AgentSpecializationScorer, LeadHandoverService
 from app.services.photo_quality import guard_unbacked_photo_promise, photo_ack_plain
 from app.services.qualification_questions import next_qualification_question, qualification_turn
+from app.services.agent_logic import process_persona_state_machine
+from app.services.qualification_questions import tenant_intake_complete
 from app.services.role_contract import apply_role_evidence, hot_lead_qualified
 from app.services.system_prompts import get_multilingual_greeting
 
@@ -238,6 +240,188 @@ class CannedLineTests(unittest.TestCase):
         self.assertIn("名片", card)
         self.assertIn("您", card)
         self.assertNotIn("入住", card)
+
+
+class TenantHandoverTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.patches = [
+            patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"),
+            patch("app.services.agent_logic.find_matching_property", return_value=None),
+            patch("app.services.agent_logic.search_properties", return_value=[]),
+            patch("app.services.agent_logic.generate_conversational_response", return_value={
+                "response": "Thanks, I have noted those details.",
+                "intent": "general",
+                "extracted_data": {},
+            }),
+            patch("app.services.agent_logic.classify_turn_intent", return_value="general"),
+        ]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in self.patches:
+            item.stop()
+
+    def _turn(self, text, session):
+        return process_persona_state_machine(
+            phone_number="+60000000111",
+            raw_text=text,
+            session=session,
+            conversation_history="Assistant: Hello",
+            contact_name="SIMULATED tenant 001",
+        )
+
+    def _walk(self, first_text, answer="Noted"):
+        session = {}
+        result = self._turn(first_text, session)
+        replies = [result.get("response") or ""]
+        handovers = [bool(result.get("handover"))]
+        for _ in range(24):
+            if result.get("handover"):
+                break
+            session = result["updated_session"]
+            result = self._turn(answer, session)
+            replies.append(result.get("response") or "")
+            handovers.append(bool(result.get("handover")))
+        return replies, handovers, result
+
+    def test_location_type_and_budget_alone_do_not_hand_over(self):
+        result = self._turn(
+            "I want to rent a house in Bentong. My budget is RM 1,200 per month.",
+            {},
+        )
+        collected = result["updated_session"]["collected_data"]
+        self.assertTrue(collected.get("rent_budget_grounded"))
+        self.assertFalse(result.get("handover"))
+        self.assertNotEqual(result.get("handover_reason"), "qualified")
+        self.assertFalse(hot_lead_qualified("tenant", collected, ""))
+
+    def test_budget_is_second_after_location_and_before_the_other_requirements(self):
+        replies, handovers, _result = self._walk("I want to rent a house in Bentong.")
+        budget_at = next(i for i, reply in enumerate(replies) if "monthly rental budget" in reply.lower())
+        nationality_at = next(i for i, reply in enumerate(replies) if "nationality" in reply.lower())
+        furnishing_at = next(i for i, reply in enumerate(replies) if "furnished" in reply.lower())
+        purpose_at = next(i for i, reply in enumerate(replies) if "own use" in reply.lower())
+        entity_at = next(i for i, reply in enumerate(replies) if "personal name or a company" in reply.lower())
+        self.assertLess(entity_at, nationality_at)
+        self.assertLess(nationality_at, budget_at)
+        self.assertLess(budget_at, furnishing_at)
+        self.assertLess(furnishing_at, purpose_at)
+        self.assertEqual(replies[budget_at].count("?"), 1)
+        self.assertFalse(any(handovers[: purpose_at + 1]))
+        self.assertEqual(handovers.count(True), 1)
+        self.assertTrue(handovers[-1])
+
+    def test_handover_fires_once_when_step_4_is_complete(self):
+        replies, handovers, result = self._walk("I want to rent a house in Bentong.")
+        self.assertIn("own use", replies[-2].lower())
+        self.assertEqual(handovers.count(True), 1)
+        self.assertTrue(handovers[-1])
+        self.assertEqual(result.get("handover_reason"), "qualified")
+        self.assertTrue(result["updated_session"]["collected_data"].get("tenant_intake_handed_over"))
+
+    def test_early_budget_is_kept_and_does_not_skip_the_other_questions(self):
+        replies, handovers, result = self._walk(
+            "I want to rent a house in Bentong. My budget is RM 900 per month."
+        )
+        self.assertTrue(result["updated_session"]["collected_data"].get("rent_budget_grounded"))
+        self.assertFalse(any("monthly rental budget" in reply.lower() for reply in replies))
+        self.assertTrue(any("nationality" in reply.lower() for reply in replies))
+        self.assertTrue(any("furnished" in reply.lower() for reply in replies))
+        self.assertEqual(handovers.count(True), 1)
+        self.assertTrue(handovers[-1])
+
+    def test_land_tenant_has_no_background_and_budget_comes_before_the_land_fields(self):
+        replies, handovers, result = self._walk("I want to rent land in Raub.")
+        self.assertFalse(any("nationality" in reply.lower() for reply in replies))
+        self.assertFalse(any("name card" in reply.lower() for reply in replies))
+        self.assertTrue(any("industrial or commercial" in reply.lower() for reply in replies))
+        self.assertTrue(any("tnb" in reply.lower() or "jba" in reply.lower() for reply in replies))
+        budget_at = next(i for i, reply in enumerate(replies) if "monthly rental budget" in reply.lower())
+        land_type_at = next(i for i, reply in enumerate(replies) if "industrial or commercial" in reply.lower())
+        lease_at = next(i for i, reply in enumerate(replies) if "lease" in reply.lower())
+        self.assertLess(budget_at, land_type_at)
+        self.assertLess(land_type_at, lease_at)
+        self.assertFalse(any(handovers[:lease_at]))
+        self.assertEqual(handovers.count(True), 1)
+        self.assertTrue(handovers[-1])
+        self.assertTrue(tenant_intake_complete(result["updated_session"]["collected_data"]))
+
+    def test_company_name_is_asked_only_after_a_company_tenancy(self):
+        personal_replies, _, _ = self._walk("I want to rent a house in Bentong.")
+        self.assertFalse(any("company name should the tenancy" in reply.lower() for reply in personal_replies))
+        replies, handovers, result = self._walk(
+            "I want to rent a house in Bentong.",
+            answer="The tenancy is under a company",
+        )
+        company_at = next(i for i, reply in enumerate(replies) if "company name should the tenancy" in reply.lower())
+        entity_at = next(i for i, reply in enumerate(replies) if "personal name or a company" in reply.lower())
+        self.assertLess(entity_at, company_at)
+        self.assertEqual(handovers.count(True), 1)
+        self.assertTrue(result["updated_session"]["collected_data"].get("tenant_intake_handed_over"))
+
+    def test_simulator_handover_stays_false_until_the_final_step(self):
+        from app.services.conversation_simulator import MemoryRedis, run_scenario
+
+        from contextlib import contextmanager
+
+        sessions = {}
+
+        def get_session(phone):
+            return sessions.setdefault(phone, {"collected_data": {}, "state": "INIT"})
+
+        def save_session(phone, data):
+            sessions[phone] = data
+
+        @contextmanager
+        def lock_session(phone, timeout=10):
+            yield
+
+        db = MagicMock()
+        db.query.return_value.filter.return_value.limit.return_value.all.return_value = []
+        db.query.return_value.filter.return_value.first.return_value = None
+        db.query.return_value.all.return_value = []
+        customer = MagicMock()
+        customer.metadata_json = {}
+        customer.id = "+60000000999"
+        store = MemoryRedis()
+        env = {
+            "ENVIRONMENT": "staging",
+            "SIMULATOR_ENABLED": "1",
+            "STAGING_INBOX_ID": "4",
+            "CHATWOOT_WEBHOOK_SECRET": "",
+        }
+        turns = [{"role": "customer", "text": "I want to rent land in Raub."}]
+        turns.extend({"role": "customer", "text": f"Answer {index}"} for index in range(1, 12))
+        with patch.dict(os.environ, env, clear=False), \
+             patch("app.services.conversation_simulator._session_factory", return_value=db), \
+             patch("app.services.session_manager.SessionManager.get_session", side_effect=get_session), \
+             patch("app.services.session_manager.SessionManager.save_session", side_effect=save_session), \
+             patch("app.services.session_manager.SessionManager.lock_session", side_effect=lock_session), \
+             patch("app.services.conversation_processor.SessionManager.get_session", side_effect=get_session), \
+             patch("app.services.conversation_processor.SessionManager.save_session", side_effect=save_session), \
+             patch("app.services.conversation_processor.SessionManager.lock_session", side_effect=lock_session), \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"), \
+             patch("app.services.agent_logic.find_matching_property", return_value=None), \
+             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.agent_logic.classify_turn_intent", return_value="tenant"), \
+             patch("app.services.agent_logic.generate_conversational_response", return_value={
+                 "response": "Thanks, I have noted those details.",
+                 "intent": "general",
+                 "extracted_data": {},
+             }), \
+             patch("app.services.conversation_processor.classify_turn_intent", return_value="tenant"), \
+             patch("app.services.lead_handover.get_active_agents_and_employees", return_value=[]), \
+             patch("app.services.conversation_processor.extract_property_search_criteria", return_value={}), \
+             patch("app.services.conversation_processor.search_properties", return_value=[]), \
+             patch("app.services.conversation_processor.get_or_create_customer", return_value=customer):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            report = run_scenario({"name": "land", "turns": turns}, redis_client=store)
+        fired = [turn["handover"]["fired"] for turn in report["turns"]]
+        self.assertGreaterEqual(len(fired), 2)
+        self.assertIn(True, fired)
+        self.assertFalse(any(fired[:fired.index(True)]))
+        self.assertEqual(fired.count(True), 1)
 
     def test_agent_step_asks_for_a_name_card_instead_of_ren(self):
         _key, text = next_qualification_question(

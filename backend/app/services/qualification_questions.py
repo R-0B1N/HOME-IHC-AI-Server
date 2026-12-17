@@ -145,6 +145,32 @@ def _q(key: str, en: str, ms: str, zh: str, *fields: str) -> dict:
     return {"key": key, "met": met, "en": en, "ms": ms, "zh": zh}
 
 
+def _tenancy_under_company(collected: Optional[dict]) -> bool:
+    """True once the customer has said the tenancy is under a company."""
+    collected = collected or {}
+    answers = collected.get("tenant_answers") or {}
+    blob = " ".join(
+        str(part or "")
+        for part in (
+            answers.get("tenancy_entity"),
+            answers.get("renting_for"),
+            collected.get("tenancy_entity"),
+        )
+    ).lower()
+    return any(word in blob for word in ("company", "syarikat", "公司", "sdn", "bhd", "berhad"))
+
+
+def _budget_step() -> dict:
+    return _q(
+        "monthly_budget",
+        "What is your monthly rental budget?",
+        "Berapakah bajet sewa sebulan anda?",
+        "您的每月租金预算是多少？",
+        "budget",
+        "rent_budget",
+    )
+
+
 def _tenant_kind(collected: dict) -> str:
     answers = collected.get("tenant_answers") or {}
     blob = " ".join(
@@ -197,11 +223,23 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
         ),
     ]
     kind = _tenant_kind(collected)
+    budget = _budget_step()
     if kind == "residential":
+        # Step 2 entity, then Step 3 background, then Step 4. Location is
+        # already Step 1, so the first Step 4 question asked is the budget.
         steps.extend([
             _q("confirm_property", "Is this the property you are interested in?", "Adakah ini hartanah yang anda minati?", "这是您感兴趣的房产吗？"),
-            _q("renting_for", "Are you renting for yourself, or on behalf of someone else?", "Adakah anda menyewa untuk diri sendiri, atau bagi pihak orang lain?", "您是为自己租，还是代表他人租？"),
+            _q("renting_for", "Are you enquiring for yourself, or for another person or company?", "Adakah anda bertanya untuk diri sendiri, atau untuk orang lain atau syarikat?", "您是为自己咨询，还是代表其他人或公司？"),
             _q("tenancy_entity", "Will the tenancy be under a personal name or a company name?", "Sewaan ini di bawah nama peribadi atau nama syarikat?", "租约是用个人名义，还是公司名义？"),
+        ])
+        if _tenancy_under_company(collected):
+            steps.append(_q(
+                "tenancy_company",
+                "What company name should the tenancy be under?",
+                "Nama syarikat apakah yang sewaan ini patut gunakan?",
+                "请问租约要用哪一个公司名称？",
+            ))
+        steps.extend([
             _q("full_name", "May I have the tenant's full name?", "Boleh saya dapatkan nama penuh penyewa?", "请问承租人的全名是？", "name"),
             _q("nationality", "What is the tenant's nationality?", "Apakah kewarganegaraan penyewa?", "请问承租人的国籍是？"),
             _q("occupation", "What is the tenant's occupation or job title?", "Apakah pekerjaan atau jawatan penyewa?", "请问承租人的职业或职位是？"),
@@ -209,9 +247,10 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
             _q("move_in", "What is the intended move-in date?", "Bilakah tarikh masuk yang dimaksudkan?", "您预计什么时候入住？", "move_in_date"),
             _q("duration", "How long do you intend to rent?", "Berapa lama anda berniat untuk menyewa?", "您打算租多久？"),
             _q("pax", "How many people will stay there?", "Berapa orang yang akan tinggal di situ?", "将有几位与您一起入住？"),
-            _q("monthly_budget", "What is your monthly rental budget?", "Berapakah bajet sewa sebulan anda?", "您的每月租金预算是多少？", "budget", "rent_budget"),
+            budget,
             _q("residence_type", "Which residential type do you want? For example a single-storey house, double-storey house, apartment, condominium, or bungalow land.", "Jenis kediaman mana yang anda mahu? Contohnya rumah satu tingkat, rumah dua tingkat, apartmen, kondominium, atau tanah banglo.", "您想要哪一种住宅？例如单层排屋、双层排屋、公寓、共管公寓，或别墅地。"),
             _q("furnishing", "Do you want it fully furnished, partially furnished, or unfurnished?", "Adakah anda mahu perabot penuh, separa, atau tanpa perabot?", "您希望全装修、部分装修，还是不带家具？"),
+            _q("purpose", "Is this rental for your own use?", "Adakah sewaan ini untuk kegunaan sendiri?", "这份租约是您自用吗？"),
         ])
     elif kind == "commercial":
         steps.extend([
@@ -220,7 +259,7 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
             _q("contact_person", "Who is the contact person?", "Siapakah orang yang boleh dihubungi?", "请问您的联系人是谁？"),
             _q("move_in", "What is the intended move-in date?", "Bilakah tarikh masuk yang dimaksudkan?", "您预计什么时候入住？", "move_in_date"),
             _q("duration", "How long do you intend to rent?", "Berapa lama anda berniat untuk menyewa?", "您打算租多久？"),
-            _q("monthly_budget", "What is your monthly rental budget?", "Berapakah bajet sewa sebulan anda?", "您的每月租金预算是多少？", "budget", "rent_budget"),
+            budget,
             _q("commercial_type", "Which commercial type do you want? For example a shoplot, office, retail lot, or commercial land.", "Jenis komersial mana yang anda mahu? Contohnya kedai, pejabat, lot runcit, atau tanah komersial.", "您想要哪一种商业房产？例如店屋、办公室、零售单位，或商业地。"),
             _q("built_up", "What built-up size do you need, approximately?", "Berapakah keluasan binaan yang anda perlukan, lebih kurang?", "您大约需要多大的建筑面积？"),
             _q("business_purpose", "What will the premises be used for?", "Untuk apa premis itu akan digunakan?", "这个单位将用来做什么？"),
@@ -233,22 +272,36 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
             _q("contact_person", "Who is the contact person?", "Siapakah orang yang boleh dihubungi?", "请问您的联系人是谁？"),
             _q("move_in", "What is the intended move-in date?", "Bilakah tarikh masuk yang dimaksudkan?", "您预计什么时候入住？", "move_in_date"),
             _q("duration", "How long do you intend to rent?", "Berapa lama anda berniat untuk menyewa?", "您打算租多久？"),
-            _q("monthly_budget", "What is your monthly rental budget?", "Berapakah bajet sewa sebulan anda?", "您的每月租金预算是多少？", "budget", "rent_budget"),
+            budget,
             _q("industrial_type", "Which industrial type do you want? A factory, a warehouse, or industrial land.", "Jenis perindustrian mana yang anda mahu? Kilang, gudang, atau tanah perindustrian.", "您想要工厂、仓库，还是工业地？"),
             _q("size", "What land or built-up size do you need?", "Berapakah keluasan tanah atau binaan yang anda perlukan?", "您需要多大的土地或建筑面积？"),
             _q("intended_use", "Will it be for manufacturing, warehousing, storage, or logistics?", "Adakah ia untuk pembuatan, pergudangan, penyimpanan, atau logistik?", "您的用途是制造、仓储、存放，还是物流？"),
         ])
     elif kind == "land":
+        # Lease land has no background step. Budget is the first requirement
+        # after the location already stored in Step 1.
         steps.extend([
-            _q("monthly_budget", "What is your monthly rental budget?", "Berapakah bajet sewa sebulan anda?", "您的每月租金预算是多少？", "budget", "rent_budget"),
+            budget,
             _q("land_type", "Is the land industrial or commercial?", "Adakah tanah itu perindustrian atau komersial?", "您要的地是工业地还是商业地？"),
             _q("land_size", "What land size do you need?", "Berapakah keluasan tanah yang anda perlukan?", "您需要多大的土地？"),
             _q("land_use", "Will the land be for commercial use or industrial use?", "Adakah tanah itu untuk kegunaan komersial atau perindustrian?", "您这块地是商业用途还是工业用途？"),
-            _q("utilities", "Which utilities do you need, for example electricity or water?", "Utiliti apa yang anda perlukan, contohnya elektrik atau air?", "您需要哪些公用设施，例如电或水？"),
+            _q("utilities", "Which utilities do you need? For example TNB or solar electricity, or JBA water.", "Utiliti apa yang anda perlukan? Contohnya elektrik TNB atau solar, atau air JBA.", "您需要哪些公用设施？例如国能或太阳能电力，或水务局供水。"),
             _q("lease_start", "When should the lease start?", "Bilakah pajakan patut bermula?", "您希望租约什么时候开始？"),
             _q("lease_duration", "How long should the lease run?", "Berapa lama tempoh pajakan?", "您打算把租约签多久？"),
         ])
     return steps
+
+
+def tenant_intake_complete(collected: Optional[dict]) -> bool:
+    """True only after Step 2, Step 3, and Step 4 for that category are stored.
+
+    Land has no background step. A rent amount given early is stored, and it
+    does not finish the intake on its own.
+    """
+    collected = collected or {}
+    if not _tenant_kind(collected):
+        return False
+    return all(step["met"](collected) for step in _tenant_steps(collected))
 
 
 def _agent_steps() -> List[dict]:
@@ -405,7 +458,7 @@ def qualification_turn(
         role = "tenant"
     from app.services.role_contract import hot_lead_qualified
 
-    if role in {"tenant", "buyer", "seller", "owner", "landlord"} and hot_lead_qualified(
+    if role in {"buyer", "seller", "owner", "landlord"} and hot_lead_qualified(
         "seller" if role == "owner" else role,
         collected,
         turn_text or "",

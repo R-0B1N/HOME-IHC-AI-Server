@@ -2227,6 +2227,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     elif handover_reason == "qualified":
         handover = True
         session["state"] = "COMPLETED"
+        if current_role in {"renter", "tenant"}:
+            collected_data["tenant_intake_handed_over"] = True
     elif handover_reason == "photo_no_match":
         handover = True
 

@@ -1444,6 +1444,19 @@ class ConversationQueueProcessor:
                 # stays closed too.
                 reason = agent_result.get("handover_reason")
                 contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
+                if (
+                    not contract_ok
+                    and reason == "qualified"
+                    and str(intent).strip().lower() in {"renter", "tenant"}
+                    and isinstance(collected, dict)
+                    and collected.get("tenant_intake_handed_over")
+                ):
+                    # The persona records that this intake already handed over
+                    # before this recheck, so a later turn is not hot again.
+                    # That mark must not cancel the handover on this turn.
+                    without_mark = dict(collected)
+                    without_mark.pop("tenant_intake_handed_over", None)
+                    contract_ok = hot_lead_qualified(intent, without_mark, final_prompt_text)
                 out_of_scope = str(intent).strip().lower() in {"out_of_scope", "out_of_context"}
                 # A text follow-up while the photo handover is already active must
                 # not open another lead. The photo state itself stays on the session.
@@ -2332,6 +2345,7 @@ class ConversationQueueProcessor:
             contact_name=contact_name,
         )
         if dispatch_result == "paused":
+            self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
 
         # 11. State and priority persistence
@@ -2359,6 +2373,7 @@ class ConversationQueueProcessor:
             low_signal_turn=bool(session.get("low_signal_turn")),
         )
 
+        self.acknowledge_fetched_batch()
         return {
             "status": "success",
             "conversation_id": conversation_id,

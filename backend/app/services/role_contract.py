@@ -641,7 +641,11 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
     if role_clean == "buyer":
         return bool(collected.get("buyer_budget_grounded") or own_buyer_budget(text))
     if role_clean in {"renter", "tenant"}:
-        return bool(collected.get("rent_budget_grounded") or own_rent_budget(text))
+        if collected.get("tenant_intake_handed_over"):
+            return False
+        from app.services.qualification_questions import tenant_intake_complete
+
+        return tenant_intake_complete(collected)
     return False
 
 

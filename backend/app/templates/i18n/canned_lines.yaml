@@ -55,13 +55,17 @@ intake:
       ms: "Adakah ini hartanah yang anda minati?"
       zh: "这是您感兴趣的房产吗？"
     renting_for:
-      en: "Are you renting for yourself, or on behalf of someone else?"
-      ms: "Adakah anda menyewa untuk diri sendiri, atau bagi pihak orang lain?"
-      zh: "您是为自己租，还是代表他人租？"
+      en: "Are you enquiring for yourself, or for another person or company?"
+      ms: "Adakah anda bertanya untuk diri sendiri, atau untuk orang lain atau syarikat?"
+      zh: "您是为自己咨询，还是代表其他人或公司？"
     tenancy_entity:
       en: "Will the tenancy be under a personal name or a company name?"
       ms: "Sewaan ini di bawah nama peribadi atau nama syarikat?"
       zh: "租约是用个人名义，还是公司名义？"
+    tenancy_company:
+      en: "What company name should the tenancy be under?"
+      ms: "Nama syarikat apakah yang sewaan ini patut gunakan?"
+      zh: "请问租约要用哪一个公司名称？"
     full_name:
       en: "May I have the tenant's full name?"
       ms: "Boleh saya dapatkan nama penuh penyewa?"
@@ -102,6 +106,10 @@ intake:
       en: "Do you want it fully furnished, partially furnished, or unfurnished?"
       ms: "Adakah anda mahu perabot penuh, separa, atau tanpa perabot?"
       zh: "您希望全装修、部分装修，还是不带家具？"
+    purpose:
+      en: "Is this rental for your own use?"
+      ms: "Adakah sewaan ini untuk kegunaan sendiri?"
+      zh: "这份租约是您自用吗？"
     company_card:
       en: "May I have the company name card?"
       ms: "Boleh saya dapatkan kad nama syarikat?"
@@ -155,9 +163,9 @@ intake:
       ms: "Adakah tanah itu untuk kegunaan komersial atau perindustrian?"
       zh: "您这块地是商业用途还是工业用途？"
     utilities:
-      en: "Which utilities do you need, for example electricity or water?"
-      ms: "Utiliti apa yang anda perlukan, contohnya elektrik atau air?"
-      zh: "您需要哪些公用设施，例如电或水？"
+      en: "Which utilities do you need? For example TNB or solar electricity, or JBA water."
+      ms: "Utiliti apa yang anda perlukan? Contohnya elektrik TNB atau solar, atau air JBA."
+      zh: "您需要哪些公用设施？例如国能或太阳能电力，或水务局供水。"
     lease_start:
       en: "When should the lease start?"
       ms: "Bilakah pajakan patut bermula?"

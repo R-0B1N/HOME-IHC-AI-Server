@@ -370,10 +370,10 @@ class LeadHandoverService:
         adds every other active admin from crm_users (role == 'admin',
         is_active == True) and DEFAULT_FALLBACK_ADMIN_NUMBERS.
 
-        Photo no-match and 131026 pass untagged_only=True. That list is Irene,
-        the fallback numbers, then general-pool phones (active, approved,
-        untagged admins, not the AI Agent). It does not add every active admin.
-        Tagged admins are left out. Other callers leave the flag false.
+        Photo no-match and 131026 use this default list, the same one a
+        specialist no-match uses. untagged_only remains available for a caller
+        that still wants the general pool, and that flag is not the photo or
+        131026 path.
         """
         from app.services.alert_safety import apply_recipient_policy, seed_alert_recipients
 
@@ -500,12 +500,11 @@ class LeadHandoverService:
 
         Recipients come from get_admin_recipients. The default is every
         active crm_users admin with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS.
-        Photo no-match and 131026 pass untagged_only=True so the general pool
-        replaces that all-admin query. Irene Leong stays first
-        (+601165144931). No phone is invented here. The Chatwoot conversation
-        is not assigned to Irene or to a specialist; there is no
-        assign-to-admin path that would keep the customer reply from naming
-        someone.
+        Photo no-match and 131026 leave untagged_only false so they share
+        that list. Irene Leong stays first (+601165144931). No phone is
+        invented here. The Chatwoot conversation is not assigned to Irene
+        or to a specialist; there is no assign-to-admin path that would
+        keep the customer reply from naming someone.
         """
         if admin_alert_should_suppress(conversation_id, handover_active, alert_already_sent):
             remember_admin_alert(conversation_id)

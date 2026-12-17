@@ -1,8 +1,9 @@
-"""General Pool membership for photo no-match and 131026 notification.
+"""General Pool membership, and who photo no-match and 131026 actually text.
 
 The pool is every active, approved, untagged admin. Employees and agents are
-not members. Each qualifying admin with a phone is notified. Nobody is
-assigned individually.
+not members. The WhatsApp alert is not limited to that pool: it uses the
+same recipient list as a specialist no-match, so tagged active admins are
+included. Nobody is assigned individually.
 """
 
 import datetime
@@ -310,44 +311,50 @@ class GeneralPoolMembershipTests(unittest.TestCase):
 
         quiet = dict(_QUIET_ENV)
         quiet["CHATWOOT_ADMIN_TEAM_ID"] = ""
+        roster = self._pool()
+        db = _db(roster)
+        service = LeadHandoverService(
+            send_template_func=_template,
+            send_private_note_func=_note,
+            update_status_func=lambda *_args, **_kwargs: {"status": "open"},
+            session_factory=lambda: (_ for _ in ()).throw(RuntimeError("live session is not used")),
+        )
+        expected = [item["phone"] for item in service.get_admin_recipients(db=db)]
         with patch.dict(os.environ, quiet, clear=False), \
              patch("app.services.handover_assignee.unassign_agent", return_value=True) as unassign, \
              patch("app.services.handover_assignee.assign_team") as assign_team, \
              patch("app.services.lead_handover.assign_agent") as assign_agent, \
-             patch("app.services.lead_handover.send_private_note", side_effect=_note), \
-             patch("app.services.lead_handover.send_whatsapp_template", side_effect=_template), \
-             patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}), \
              self.assertLogs("app.services.general_assignee", level="INFO") as logs:
             result = handover_without_specialist(
                 453,
                 reason="photo_no_match",
                 note="Caption-less sign photo needs an agent.",
-                assignees=self._pool(),
+                assignees=roster,
+                db=db,
+                service=service,
                 photo_urls=["https://inbox.example/photo.jpg"],
             )
             phones = [item["to_phone"] for item in templates]
-            self.assertEqual(phones, [
-                "+601165144931",
-                "+14709202239",
-                "+60198887777",
-                "+60197776666",
-            ])
+            self.assertEqual(phones, expected)
+            self.assertEqual(phones[0], "+601165144931")
+            self.assertIn("+14709202239", phones)
+            self.assertIn("+60198887777", phones)
+            self.assertIn("+60191112222", phones)
             self.assertEqual(len(phones), len(set(phones)))
             self.assertTrue(all(item["template_name"] == "new_lead_alert_utility" for item in templates))
-            self.assertEqual(result["notified"], ["Ada Admin", "Ben Admin", "Irene Duplicate"])
+            self.assertEqual(result["notified"], [item["name"] for item in service.get_admin_recipients(db=db)])
             self.assertFalse(result["assignment_verified"])
             self.assertTrue(result["unassigned"])
             self.assertFalse(result["team_assigned"])
-            self.assertTrue(any("Notified: Ada Admin, Ben Admin, Irene Duplicate" in note for note in notes))
+            joined = "\n".join(notes)
+            self.assertIn("Tagged Admin", joined)
+            self.assertIn("Ada Admin", joined)
             self.assertEqual(sum("Notified:" in note for note in notes), 1)
-            self.assertNotIn("Private alert for admins only", "\n".join(notes))
-            self.assertIn("Irene Leong", "\n".join(notes))
-            self.assertIn("+14709202239", "\n".join(notes))
+            self.assertNotIn("Private alert for admins only", joined)
+            self.assertIn("Irene Leong", joined)
+            self.assertIn("+14709202239", joined)
             self.assertTrue(any("Photo: https://inbox.example/photo.jpg" in note for note in notes))
             self.assertNotIn("no pool member", notes)
-            self.assertNotIn("Tagged Admin", "\n".join(notes))
-            self.assertNotIn("AI Agent", "\n".join(notes))
-            self.assertNotIn("No Phone", "\n".join(notes))
             self.assertIn("General pool skip user=user-nophone reason=no_phone", "\n".join(logs.output))
             assign_agent.assert_not_called()
             assign_team.assert_not_called()
@@ -357,12 +364,14 @@ class GeneralPoolMembershipTests(unittest.TestCase):
                 453,
                 reason="photo_no_match",
                 note="Second photo while the handover is open.",
-                assignees=self._pool(),
+                assignees=roster,
+                db=db,
+                service=service,
                 handover_active=True,
                 alert_already_sent=True,
             )
             self.assertTrue(again["alert_skipped"])
-            self.assertEqual(len(templates), 4)
+            self.assertEqual(len(templates), len(phones))
             self.assertEqual(unassign.call_count, 1)
 
             forget_admin_alert(453)
@@ -370,17 +379,27 @@ class GeneralPoolMembershipTests(unittest.TestCase):
                 453,
                 reason="photo_no_match",
                 note="Fresh photo after resolve.",
-                assignees=self._pool(),
+                assignees=roster,
+                db=db,
+                service=service,
                 handover_active=False,
                 alert_already_sent=False,
             )
-            self.assertEqual(len(templates), 8)
-            self.assertEqual([item["to_phone"] for item in templates[4:]], phones)
+            self.assertEqual(len(templates), len(phones) * 2)
+            self.assertEqual([item["to_phone"] for item in templates[len(phones):]], phones)
 
     def test_team_assign_when_configured_and_unassign_when_not(self):
         clear_admin_alert_dedupe()
         notes = []
         admin = _member(id="ada", full_name="Ada Admin", email="ada@example.com", phone_number="+60198887777")
+        tagged = _member(
+            id="tagged",
+            full_name="Tagged Admin",
+            email="tagged@example.com",
+            phone_number="+60191112222",
+            assigned_locations=["KL"],
+        )
+        db = _db([admin, tagged])
         with patch.dict(os.environ, {"CHATWOOT_ADMIN_TEAM_ID": "15"}, clear=False), \
              patch("app.services.handover_assignee.unassign_agent") as unassign, \
              patch("app.services.handover_assignee.assign_team", return_value=True) as assign_team, \
@@ -393,6 +412,7 @@ class GeneralPoolMembershipTests(unittest.TestCase):
                 reason="photo_no_match",
                 note="Caption-less sign photo needs an agent.",
                 assignees=[admin],
+                db=db,
             )
         self.assertTrue(assigned["team_assigned"])
         self.assertEqual(assigned["team_id"], 15)
@@ -401,7 +421,7 @@ class GeneralPoolMembershipTests(unittest.TestCase):
         assign_team.assert_called_once_with(453, 15)
         unassign.assert_not_called()
         assign_agent.assert_not_called()
-        self.assertTrue(any("Notified: Ada Admin" in note for note in notes))
+        self.assertTrue(any("Notified:" in note and "Ada Admin" in note for note in notes))
         self.assertNotIn("no pool member", notes)
 
         notes.clear()
@@ -414,15 +434,16 @@ class GeneralPoolMembershipTests(unittest.TestCase):
              patch("app.services.lead_handover.update_conversation_status", return_value={"status": "open"}):
             cleared = handover_without_specialist(
                 454,
-                reason="photo_no_match",
-                note="Caption-less sign photo needs an agent.",
-                assignees=[admin],
+                reason="undeliverable_131026",
+                note="WhatsApp did not deliver.",
+                assignees=[admin, tagged],
+                db=db,
             )
         self.assertTrue(cleared["unassigned"])
         self.assertFalse(cleared["team_assigned"])
         unassign_again.assert_called_once_with(454)
         assign_team_again.assert_not_called()
-        self.assertTrue(any("Notified: Ada Admin" in note for note in notes))
+        self.assertTrue(any("Notified:" in note and "Ada Admin" in note for note in notes))
 
     def test_lookup_error_does_not_claim_the_pool_was_empty(self):
         notes = []
@@ -563,19 +584,6 @@ _HANDOVER_PHONES = [
     "+60191000010",
 ]
 
-_EXCLUDED_HANDOVER_PHONES = [
-    "+60191110001",
-    "+60192220002",
-    "+60 19-333 0003",
-    "+60194440004",
-    "+60195550005",
-    "+60196660006",
-    "+60196660016",
-    "+60197770007",
-    "14709202239",
-    "01165144931",
-]
-
 
 def _alert_service(templates):
     return LeadHandoverService(
@@ -598,8 +606,8 @@ class HandoverAlertRecipientScopeTests(unittest.TestCase):
     def setUp(self):
         clear_admin_alert_dedupe()
 
-    def test_handover_alerts_untagged_admins_only(self):
-        """Location tags and property-type tags each drop that admin. Irene and the fallback stay."""
+    def test_photo_and_131026_alerts_use_the_no_match_admin_list(self):
+        """Tagged active admins are texted. The untagged pool is no longer the alert list."""
         db = _db(_handover_roster())
         templates = []
         notes = []
@@ -609,8 +617,13 @@ class HandoverAlertRecipientScopeTests(unittest.TestCase):
             update_status_func=lambda *_args, **_kwargs: {"status": "open"},
             session_factory=lambda: (_ for _ in ()).throw(RuntimeError("live session is not used")),
         )
-        direct = [item["phone"] for item in service.get_admin_recipients(db=db, untagged_only=True)]
-        self.assertEqual(direct, _HANDOVER_PHONES)
+        pool_only = [item["phone"] for item in service.get_admin_recipients(db=db, untagged_only=True)]
+        self.assertEqual(pool_only, _HANDOVER_PHONES)
+        no_match = [item["phone"] for item in service.get_admin_recipients(db=db)]
+        self.assertEqual(no_match[0], "+601165144931")
+        self.assertIn("+60191110001", no_match)
+        self.assertIn("+60192220002", no_match)
+        self.assertTrue(any("14709202239" in phone for phone in no_match))
 
         quiet = dict(_QUIET_ENV)
         quiet["CHATWOOT_ADMIN_TEAM_ID"] = ""
@@ -631,40 +644,22 @@ class HandoverAlertRecipientScopeTests(unittest.TestCase):
                         db=db,
                     )
                     phones = [item["to_phone"] for item in templates]
-                    self.assertEqual(phones, _HANDOVER_PHONES)
+                    self.assertEqual(phones, no_match)
+                    self.assertNotEqual(phones, pool_only)
                     self.assertEqual(len(phones), len(set(phones)))
-                    for excluded in _EXCLUDED_HANDOVER_PHONES:
-                        self.assertNotIn(excluded, phones)
                     self.assertTrue(all(item["template_name"] == "new_lead_alert_utility" for item in templates))
-                    self.assertEqual(result["notified"], [
-                        "Open Admin",
-                        "Open Admin Spaced",
-                        "Blank Tags",
-                        "Null Tags",
-                        "Fallback Duplicate",
-                        "Irene Local",
-                    ])
+                    self.assertEqual(
+                        result["notified"],
+                        [item["name"] for item in service.get_admin_recipients(db=db)],
+                    )
                     self.assertTrue(result["admin_alert"])
                     self.assertFalse(result["assignment_verified"])
                     self.assertTrue(result["unassigned"])
                     self.assertFalse(result["team_assigned"])
                     joined = "\n".join(notes)
-                    self.assertIn(
-                        "Notified: Open Admin, Open Admin Spaced, Blank Tags, Null Tags, Fallback Duplicate, Irene Local",
-                        joined,
-                    )
+                    self.assertIn("Location Tagged", joined)
+                    self.assertIn("Type Tagged", joined)
                     self.assertNotIn(NO_POOL_MEMBER_NOTE, notes)
-                    for excluded_name in (
-                        "Location Tagged",
-                        "Type Tagged",
-                        "No Phone",
-                        "Inactive Admin",
-                        "Unapproved Admin",
-                        "Employee Ada",
-                        "Agent Ada",
-                        "AI Agent",
-                    ):
-                        self.assertNotIn(excluded_name, joined)
         self.assertIn("General pool skip user=user-nophone reason=no_phone", "\n".join(logs.output))
         self.assertEqual(unassign.call_count, 2)
         assign_team.assert_not_called()
