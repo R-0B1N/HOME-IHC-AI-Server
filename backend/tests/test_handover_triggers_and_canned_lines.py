@@ -217,14 +217,27 @@ class CannedLineTests(unittest.TestCase):
             self.assertIn("已在此对话中发送了消息", notes[0])
             self.assertIn("dalam perbualan ini", pause_note_text("ms"))
 
-    def test_tenant_intake_is_not_the_buyer_budget_question(self):
+    def test_tenant_intake_follows_the_signed_order_one_question_at_a_time(self):
         session, collected = {}, {"customer_category": "tenant"}
-        reply = qualification_turn(session, collected, None, "en")
-        self.assertIn("name", reply.lower())
-        self.assertNotIn("screenshot", reply.lower())
-        collected["name"] = "Aina"
-        follow = qualification_turn(session, collected, None, "en")
-        self.assertIn("rent", follow.lower())
+        first = qualification_turn(session, collected, None, "en", turn_text="")
+        self.assertIn("screenshot", first.lower())
+        self.assertEqual(first.count("?"), 1)
+        second = qualification_turn(session, collected, None, "en", turn_text="No link")
+        self.assertIn("bentong", second.lower())
+        third = qualification_turn(session, collected, None, "en", turn_text="Bentong")
+        self.assertIn("residential", third.lower())
+        fourth = qualification_turn(session, collected, None, "en", turn_text="Residential")
+        self.assertIn("property you are interested", fourth.lower())
+        commercial = {}
+        session_c, collected_c = {}, {"customer_category": "tenant", "property_type": "commercial shop", "location": "Raub"}
+        collected_c["tenant_answers"] = {"listing_link": "no", "location": "Raub", "property_type": "commercial shop"}
+        collected_c["qualification_skipped"] = ["listing_link", "location", "property_type"]
+        session_c["qualification_active"] = True
+        session_c["qualification_last_key"] = "property_type"
+        card = qualification_turn(session_c, collected_c, None, "zh", turn_text="商业")
+        self.assertIn("名片", card)
+        self.assertIn("您", card)
+        self.assertNotIn("入住", card)
 
     def test_agent_step_asks_for_a_name_card_instead_of_ren(self):
         _key, text = next_qualification_question(

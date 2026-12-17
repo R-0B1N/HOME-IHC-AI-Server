@@ -38,42 +38,134 @@ intake:
       ms: "Berapakah bajet anda?"
       zh: "您的预算是多少？"
   tenant:
-    name:
-      en: "May I know your name?"
-      ms: "Boleh saya tahu nama anda?"
-      zh: "请问您怎么称呼？"
+    listing_link:
+      en: "Do you have a property link or screenshot to send?"
+      ms: "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?"
+      zh: "您有房产链接或截图可以发给我吗？"
     location:
-      en: "May I know where you are looking to rent? Bentong, Temerloh / Mentakab, or Raub."
-      ms: "Boleh saya tahu anda ingin menyewa di mana? Bentong, Temerloh / Mentakab, atau Raub."
-      zh: "请问您想在哪里租房？文冬、淡马鲁 / 文德甲，还是劳勿？"
-    purpose:
-      en: "What is your purpose for renting?"
-      ms: "Apakah tujuan anda menyewa?"
-      zh: "您租房的用途是什么？"
-    move_in:
-      en: "What is your preferred move-in date?"
-      ms: "Bilakah anda ingin mula menyewa?"
-      zh: "您希望什么时候入住？"
-    budget:
-      en: "May I know your monthly budget for this rental?"
-      ms: "Boleh saya tahu bajet sewa sebulan anda?"
-      zh: "请问您这个租约的每月预算是多少？"
-    use_type:
-      en: "Will this rental be for personal use or for a business?"
-      ms: "Sewaan ini untuk kegunaan peribadi atau untuk perniagaan?"
-      zh: "这次租赁是自用，还是公司承租？"
+      en: "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub."
+      ms: "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub."
+      zh: "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。"
     property_type:
-      en: "What type of property do you want to rent? Residential, commercial, industrial, or lease land."
-      ms: "Jenis hartanah apa yang anda ingin sewa? Kediaman, komersial, perindustrian, atau tanah pajakan."
-      zh: "您想租哪一类房产？住宅、商业、工业，还是租赁地？"
+      en: "What type of property are you looking for? Residential, commercial, or industrial."
+      ms: "Jenis hartanah apa yang anda cari? Kediaman, komersial, atau perindustrian."
+      zh: "您想找哪一类房产？住宅、商业，还是工业？"
+    confirm_property:
+      en: "Is this the property you are interested in?"
+      ms: "Adakah ini hartanah yang anda minati?"
+      zh: "这是您感兴趣的房产吗？"
+    renting_for:
+      en: "Are you renting for yourself, or on behalf of someone else?"
+      ms: "Adakah anda menyewa untuk diri sendiri, atau bagi pihak orang lain?"
+      zh: "您是为自己租，还是代表他人租？"
+    tenancy_entity:
+      en: "Will the tenancy be under a personal name or a company name?"
+      ms: "Sewaan ini di bawah nama peribadi atau nama syarikat?"
+      zh: "租约是用个人名义，还是公司名义？"
+    full_name:
+      en: "May I have the tenant's full name?"
+      ms: "Boleh saya dapatkan nama penuh penyewa?"
+      zh: "请问承租人的全名是？"
+    nationality:
+      en: "What is the tenant's nationality?"
+      ms: "Apakah kewarganegaraan penyewa?"
+      zh: "请问承租人的国籍是？"
+    occupation:
+      en: "What is the tenant's occupation or job title?"
+      ms: "Apakah pekerjaan atau jawatan penyewa?"
+      zh: "请问承租人的职业或职位是？"
+    employer:
+      en: "What is the tenant's company name, if any?"
+      ms: "Apakah nama syarikat penyewa, jika ada?"
+      zh: "如有，请问承租人的公司名称是？"
+    move_in:
+      en: "What is the intended move-in date?"
+      ms: "Bilakah tarikh masuk yang dimaksudkan?"
+      zh: "您预计什么时候入住？"
+    duration:
+      en: "How long do you intend to rent?"
+      ms: "Berapa lama anda berniat untuk menyewa?"
+      zh: "您打算租多久？"
+    pax:
+      en: "How many people will stay there?"
+      ms: "Berapa orang yang akan tinggal di situ?"
+      zh: "将有几位与您一起入住？"
+    monthly_budget:
+      en: "What is your monthly rental budget?"
+      ms: "Berapakah bajet sewa sebulan anda?"
+      zh: "您的每月租金预算是多少？"
+    residence_type:
+      en: "Which residential type do you want? For example a single-storey house, double-storey house, apartment, condominium, or bungalow land."
+      ms: "Jenis kediaman mana yang anda mahu? Contohnya rumah satu tingkat, rumah dua tingkat, apartmen, kondominium, atau tanah banglo."
+      zh: "您想要哪一种住宅？例如单层排屋、双层排屋、公寓、共管公寓，或别墅地。"
     furnishing:
-      en: "What furnishing or size do you need?"
-      ms: "Apakah perabot atau keluasan yang anda perlukan?"
-      zh: "您需要怎样的装修或面积？"
+      en: "Do you want it fully furnished, partially furnished, or unfurnished?"
+      ms: "Adakah anda mahu perabot penuh, separa, atau tanpa perabot?"
+      zh: "您希望全装修、部分装修，还是不带家具？"
+    company_card:
+      en: "May I have the company name card?"
+      ms: "Boleh saya dapatkan kad nama syarikat?"
+      zh: "请问可以发我您的公司名片吗？"
+    business_nature:
+      en: "What is the nature of the business?"
+      ms: "Apakah jenis perniagaan itu?"
+      zh: "您公司的业务性质是什么？"
+    contact_person:
+      en: "Who is the contact person?"
+      ms: "Siapakah orang yang boleh dihubungi?"
+      zh: "请问您的联系人是谁？"
+    commercial_type:
+      en: "Which commercial type do you want? For example a shoplot, office, retail lot, or commercial land."
+      ms: "Jenis komersial mana yang anda mahu? Contohnya kedai, pejabat, lot runcit, atau tanah komersial."
+      zh: "您想要哪一种商业房产？例如店屋、办公室、零售单位，或商业地。"
+    built_up:
+      en: "What built-up size do you need, approximately?"
+      ms: "Berapakah keluasan binaan yang anda perlukan, lebih kurang?"
+      zh: "您大约需要多大的建筑面积？"
+    business_purpose:
+      en: "What will the premises be used for?"
+      ms: "Untuk apa premis itu akan digunakan?"
+      zh: "这个单位将用来做什么？"
+    operations:
+      en: "What type of operations or storage do you need?"
+      ms: "Apakah jenis operasi atau penyimpanan yang anda perlukan?"
+      zh: "您需要哪一种作业或仓储？"
+    industrial_type:
+      en: "Which industrial type do you want? A factory, a warehouse, or industrial land."
+      ms: "Jenis perindustrian mana yang anda mahu? Kilang, gudang, atau tanah perindustrian."
+      zh: "您想要工厂、仓库，还是工业地？"
+    size:
+      en: "What land or built-up size do you need?"
+      ms: "Berapakah keluasan tanah atau binaan yang anda perlukan?"
+      zh: "您需要多大的土地或建筑面积？"
+    intended_use:
+      en: "Will it be for manufacturing, warehousing, storage, or logistics?"
+      ms: "Adakah ia untuk pembuatan, pergudangan, penyimpanan, atau logistik?"
+      zh: "您的用途是制造、仓储、存放，还是物流？"
+    land_type:
+      en: "Is the land industrial or commercial?"
+      ms: "Adakah tanah itu perindustrian atau komersial?"
+      zh: "您要的地是工业地还是商业地？"
+    land_size:
+      en: "What land size do you need?"
+      ms: "Berapakah keluasan tanah yang anda perlukan?"
+      zh: "您需要多大的土地？"
+    land_use:
+      en: "Will the land be for commercial use or industrial use?"
+      ms: "Adakah tanah itu untuk kegunaan komersial atau perindustrian?"
+      zh: "您这块地是商业用途还是工业用途？"
     utilities:
-      en: "Which utilities do you need, for example 3-phase power, TNB, or water?"
-      ms: "Utiliti apa yang anda perlukan, contohnya kuasa 3 fasa, TNB, atau air?"
-      zh: "您需要哪些公用设施，例如三相电、国能电或水？"
+      en: "Which utilities do you need, for example electricity or water?"
+      ms: "Utiliti apa yang anda perlukan, contohnya elektrik atau air?"
+      zh: "您需要哪些公用设施，例如电或水？"
+    lease_start:
+      en: "When should the lease start?"
+      ms: "Bilakah pajakan patut bermula?"
+      zh: "您希望租约什么时候开始？"
+    lease_duration:
+      en: "How long should the lease run?"
+      ms: "Berapa lama tempoh pajakan?"
+      zh: "您打算把租约签多久？"
   seller:
     name:
       en: "May I have your full name?"
