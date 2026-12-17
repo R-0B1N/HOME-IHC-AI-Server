@@ -27,6 +27,23 @@ class SimulatorRefused(RuntimeError):
     """The process is not allowed to run the staging simulator."""
 
 
+class SimulatorInputError(ValueError):
+    """The request named a conversation that is not a simulator conversation."""
+
+
+class SimClock:
+    """Injectable clock. advance() moves it without sleeping."""
+
+    def __init__(self, start: Optional[float] = None):
+        self.now = time.time() if start is None else float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, minutes: float) -> None:
+        self.now += float(minutes) * 60
+
+
 def simulator_enabled() -> bool:
     """On only when ENVIRONMENT=staging. The flag itself defaults on in that case."""
     if os.getenv("ENVIRONMENT", "").strip().lower() != "staging":
@@ -110,20 +127,67 @@ def simulated_contact_name(label: str, seed: int) -> str:
     return f"SIMULATED {cleaned} {seed % 1000:03d}"
 
 
-def _synthetic_identity(scenario: Dict[str, Any]) -> Dict[str, Any]:
-    requested = scenario.get("conversation_id")
-    if requested is not None and int(requested) < MIN_CONVERSATION_ID:
-        raise SimulatorRefused(
-            f"Refusing conversation id {requested}. Simulator ids start at {MIN_CONVERSATION_ID}."
+def _registry_key(conversation_id: int) -> str:
+    return f"sim_contact:{conversation_id}"
+
+
+def _transcript_key(conversation_id: int) -> str:
+    return f"sim_transcript:{conversation_id}"
+
+
+def _load_json(store, key: str):
+    raw = store.get(key) if store is not None else None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _save_registry(store, identity: Dict[str, Any]) -> None:
+    if store is None:
+        return
+    store.set(
+        _registry_key(identity["conversation_id"]),
+        json.dumps({"conversation_id": identity["conversation_id"], "phone": identity["phone"], "name": identity["name"]}),
+    )
+
+
+def _identity_for(scenario: Dict[str, Any], store) -> Dict[str, Any]:
+    requested = scenario.get("conv_id", scenario.get("conversation_id"))
+    if requested is None:
+        conversation_id = MIN_CONVERSATION_ID + (uuid.uuid4().int % 100000)
+        seed = uuid.uuid4().int % 1000
+        label = scenario.get("name") or scenario.get("contact_name") or "lead"
+        identity = {
+            "conversation_id": conversation_id,
+            "phone": simulated_phone(seed),
+            "name": simulated_contact_name(label, seed),
+        }
+        _save_registry(store, identity)
+        return identity
+    conversation_id = int(requested)
+    if conversation_id < MIN_CONVERSATION_ID:
+        raise SimulatorInputError(
+            f"Refusing conversation id {conversation_id}. Simulator ids start at {MIN_CONVERSATION_ID}."
         )
-    conversation_id = int(requested) if requested is not None else MIN_CONVERSATION_ID + (uuid.uuid4().int % 100000)
-    seed = uuid.uuid4().int % 1000
-    label = scenario.get("name") or scenario.get("contact_name") or "lead"
-    return {
-        "conversation_id": conversation_id,
-        "phone": simulated_phone(seed),
-        "name": simulated_contact_name(label, seed),
-    }
+    saved = _load_json(store, _registry_key(conversation_id))
+    phone = str((saved or {}).get("phone") or "")
+    name = str((saved or {}).get("name") or "")
+    if (
+        not isinstance(saved, dict)
+        or not name.startswith("SIMULATED ")
+        or not phone.startswith("+60000000")
+        or len(phone) != len("+60000000") + 3
+        or not phone[len("+60000000"):].isdigit()
+    ):
+        raise SimulatorInputError(
+            f"Conversation {conversation_id} is not a simulator conversation with a SIMULATED contact."
+        )
+    return {"conversation_id": conversation_id, "phone": phone, "name": name}
 
 
 def _payload(identity: Dict[str, Any], turn: Dict[str, Any], message_id: int, images: Dict[str, bytes]) -> Dict[str, Any]:
@@ -185,7 +249,13 @@ def _markdown(report: Dict[str, Any]) -> str:
             lines.append("Labels: " + ", ".join(turn["labels"]))
         if turn.get("events"):
             lines.append("")
-            lines.append("Events: " + ", ".join(turn["events"]))
+            rendered = []
+            for event in turn["events"]:
+                if isinstance(event, dict):
+                    rendered.append(f"{event.get('event')} {event.get('recipient') or ''}".strip())
+                else:
+                    rendered.append(str(event))
+            lines.append("Events: " + ", ".join(rendered))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -209,8 +279,8 @@ def run_scenario(
     from app.api import webhooks as webhooks_module
     from app.services.conversation_processor import ConversationQueueProcessor
 
-    identity = _synthetic_identity(scenario or {})
     store = redis_client if redis_client is not None else webhooks_module.redis_client
+    identity = _identity_for(scenario or {}, store)
     events: List[Dict[str, Any]] = []
     images: Dict[str, bytes] = {}
     capture_token = capture_events.set(events)
@@ -229,59 +299,129 @@ def run_scenario(
         side_effect=_no_celery,
     )
     celery_patch.start()
+    from app.services.human_takeover import set_pause_clock
+
+    saved_now = store.get(f"sim_now:{identity['conversation_id']}") if store is not None else None
+    if isinstance(saved_now, bytes):
+        saved_now = saved_now.decode("utf-8", errors="ignore")
+    clock = SimClock(float(saved_now) if saved_now else time.time())
+    set_pause_clock(clock)
+    history_patch = patch(
+        "app.services.conversation_processor.get_conversation_messages",
+        side_effect=lambda conversation_id: list(_load_json(store, _transcript_key(conversation_id)) or []),
+    )
+    history_patch.start()
     report_turns = []
     message_id = 1
     try:
         for turn in (scenario or {}).get("turns") or []:
             started = time.perf_counter()
             before = len(events)
-            payload = _payload(identity, turn, message_id, images)
-            message_id += 1
             role = str(turn.get("role") or "customer").strip().lower()
-            webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
-            outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else "unknown"
             reply = ""
             labels: List[str] = []
-            extra_events: List[str] = []
-            if role in {"agent", "human", "staff"}:
-                outcome = "human_outgoing"
-                extra_events.append("pause_set" if webhook_result.get("status") == "human_pause_set" else outcome)
+            extra_events: List[Any] = []
+            vision_reads = 0
+            if role in {"advance", "advance_minutes"}:
+                minutes = turn.get("minutes")
+                if minutes is None:
+                    raw_minutes = str(turn.get("text") or "0").strip()
+                    minutes = float(raw_minutes) if raw_minutes else 0
+                clock.advance(minutes)
+                outcome = "clock_advanced"
+            elif role in {"resolve", "reopen"}:
+                status = "resolved" if role == "resolve" else "open"
+                payload = {
+                    "event": "conversation_status_changed",
+                    "status": status,
+                    "id": identity["conversation_id"],
+                    "conversation": {"id": identity["conversation_id"], "status": status},
+                }
+                webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
+                outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else role
+                extra_events.append(role)
             else:
-                active_key = f"convo_active_{identity['conversation_id']}"
-                store.set(active_key, str(time.time() - 30))
-                vision_patch = None
-                if stub_vision:
-                    vision_patch = patch(
-                        "app.services.llm.describe_customer_photos",
-                        return_value=str(turn.get("vision_text") or ""),
-                    )
-                    vision_patch.start()
-                try:
-                    processor = ConversationQueueProcessor(
-                        redis_client=store,
-                        session_factory=_session_factory(),
-                        timeout_seconds=10,
-                    )
-                    processed = processor.process(identity["conversation_id"], time.time())
-                finally:
-                    if vision_patch is not None:
-                        vision_patch.stop()
-                outcome = (processed or {}).get("status") or outcome
-                reason = (processed or {}).get("reason") or ""
-                if reason == "human_takeover_pause":
-                    outcome = "skipped_paused"
-                new_events = events[before:]
-                replies = [item.get("content") or "" for item in new_events if item.get("kind") == "customer_message"]
-                reply = replies[-1] if replies else ""
-                for item in new_events:
-                    if item.get("kind") == "labels":
-                        labels.extend(item.get("labels") or [])
-                    elif item.get("kind") == "private_note":
-                        extra_events.append("private_note")
-                    elif item.get("kind") == "whatsapp_template":
-                        extra_events.append("admin_alert")
-                    elif item.get("kind") == "listing_image":
-                        extra_events.append("listing_image")
+                payload = _payload(identity, turn, message_id, images)
+                message_id += 1
+                webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
+                outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else "unknown"
+                if role in {"agent", "human", "staff"}:
+                    outcome = "human_outgoing"
+                    extra_events.append("pause_set" if webhook_result.get("status") == "human_pause_set" else outcome)
+                    _append_transcript(store, identity["conversation_id"], {
+                        "content": str(turn.get("text") or ""),
+                        "message_type": "outgoing",
+                        "private": False,
+                        "created_at": clock(),
+                        "sender": {"type": "user", "name": turn.get("name") or "Staff"},
+                    })
+                else:
+                    active_key = f"convo_active_{identity['conversation_id']}"
+                    # Debounce uses the wall clock. The pause expiry uses the sim clock.
+                    store.set(active_key, str(time.time() - 30))
+                    vision_text = str(turn.get("vision_text") or "")
+                    vision_patch = None
+                    if stub_vision or (vision_text and int(turn.get("images") or 0) > 0):
+                        def _vision(_images, _text=vision_text):
+                            nonlocal vision_reads
+                            vision_reads += 1
+                            return _text
+
+                        vision_patch = patch(
+                            "app.services.conversation_processor.describe_customer_photos",
+                            side_effect=_vision,
+                        )
+                        vision_patch.start()
+                    try:
+                        processor = ConversationQueueProcessor(
+                            redis_client=store,
+                            session_factory=_session_factory(),
+                            timeout_seconds=10,
+                        )
+                        try:
+                            processed = processor.process(identity["conversation_id"], time.time())
+                        except Exception as exc:
+                            logger = __import__("logging").getLogger(__name__)
+                            logger.warning("Simulator turn failed conv=%s: %s", identity["conversation_id"], exc)
+                            processed = {"status": "error", "reason": type(exc).__name__}
+                    finally:
+                        if vision_patch is not None:
+                            vision_patch.stop()
+                    outcome = (processed or {}).get("status") or outcome
+                    reason = (processed or {}).get("reason") or ""
+                    if reason == "human_takeover_pause":
+                        outcome = "skipped_paused"
+                    new_events = events[before:]
+                    replies = [item.get("content") or "" for item in new_events if item.get("kind") == "customer_message"]
+                    reply = replies[-1] if replies else ""
+                    for item in new_events:
+                        if item.get("kind") == "labels":
+                            labels.extend(item.get("labels") or [])
+                        elif item.get("kind") == "private_note":
+                            extra_events.append("private_note")
+                        elif item.get("kind") == "admin_alert":
+                            extra_events.append({
+                                "event": "admin_alert",
+                                "recipient": item.get("recipient") or "",
+                            })
+                        elif item.get("kind") == "listing_image":
+                            extra_events.append("listing_image")
+                    _append_transcript(store, identity["conversation_id"], {
+                        "content": str(turn.get("text") or ""),
+                        "message_type": "incoming",
+                        "private": False,
+                        "created_at": clock(),
+                        "sender": {"type": "contact", "name": identity["name"]},
+                    })
+                    if reply:
+                        _append_transcript(store, identity["conversation_id"], {
+                            "content": reply,
+                            "message_type": "outgoing",
+                            "private": False,
+                            "created_at": clock(),
+                            "sender": {"type": "agent_bot"},
+                            "content_attributes": {"source": "ihc_backend"},
+                        })
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             report_turns.append({
                 "index": len(report_turns) + 1,
@@ -291,9 +431,14 @@ def run_scenario(
                 "reply": reply,
                 "labels": labels,
                 "events": extra_events,
+                "vision_reads": vision_reads,
                 "elapsed_ms": elapsed_ms,
             })
     finally:
+        if store is not None:
+            store.set(f"sim_now:{identity['conversation_id']}", str(clock()))
+        history_patch.stop()
+        set_pause_clock(time.time)
         celery_patch.stop()
         webhooks_module.redis_client = original_redis
         capture_events.reset(capture_token)
@@ -309,6 +454,15 @@ def run_scenario(
     }
     report["markdown"] = _markdown(report)
     return report
+
+
+def _append_transcript(store, conversation_id: int, message: Dict[str, Any]) -> None:
+    if store is None:
+        return
+    key = _transcript_key(conversation_id)
+    current = _load_json(store, key) or []
+    current.append(message)
+    store.set(key, json.dumps(current))
 
 
 def _session_factory():

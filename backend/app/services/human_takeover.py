@@ -236,6 +236,15 @@ def _noted_key(conversation_id: int) -> str:
     return PAUSE_NOTED_KEY.format(conversation_id=conversation_id)
 
 
+_pause_now = time.time
+
+
+def set_pause_clock(clock) -> None:
+    """Tests and the simulator inject a clock. Production uses time.time."""
+    global _pause_now
+    _pause_now = clock or time.time
+
+
 def mark_human_pause(redis_client, conversation_id: int) -> bool:
     if not human_takeover_pause_enabled() or not conversation_id:
         return False
