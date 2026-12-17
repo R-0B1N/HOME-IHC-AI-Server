@@ -174,19 +174,19 @@ class RepeatHandoverTests(unittest.TestCase):
 
 
 EN_BOTH = (
-    "Thanks for the photo! I'll check this unit with our team and update you here shortly. "
+    "Thanks for the photo. I have passed it to the team. The assigned agent will contact you as soon as possible. "
     "You asked whether this unit is available and what the monthly rent is. "
     "I will confirm both in this chat after the team checks. "
     "I do not have a price to share yet."
 )
 MS_BOTH = (
-    "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini sebentar lagi. "
+    "Terima kasih atas gambarnya. Saya telah serahkannya kepada pasukan. Ejen yang ditugaskan akan menghubungi anda secepat mungkin. "
     "Anda tanya sama ada unit ini masih ada dan berapa sewa sebulan. "
     "Saya akan sahkan kedua-duanya di sini selepas pasukan semak. "
     "Saya belum ada harga untuk dikongsi."
 )
 ZH_BOTH = (
-    "谢谢你发来的照片！我会先和团队核对这个单位，稍后在这里通知你。 "
+    "谢谢你发来的照片。我已经转交给团队。负责的经纪会尽快联系你。 "
     "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。"
 )
 GLUED_EN = (
@@ -225,14 +225,14 @@ def _persona(text, generate, images=None):
 class CannedSignReplyTests(unittest.TestCase):
     def test_customer_sign_reply_ignores_the_model_and_keeps_one_greeting(self):
         cases = (
-            ("en", "Is this unit available\nHow much per month", GLUED_EN, EN_BOTH, "Thanks for the photo", "update you here shortly"),
+            ("en", "Is this unit available\nHow much per month", GLUED_EN, EN_BOTH, "Thanks for the photo", "as soon as possible"),
             (
                 "ms",
                 "Unit ini masih ada? Berapa sewa sebulan?",
                 "Hi Nick! 😊 Terima kasih atas gambarnya! Anda tanya sama ada unit ini masih ada.",
                 MS_BOTH,
                 "Terima kasih",
-                "sebentar lagi",
+                "secepat mungkin",
             ),
             (
                 "zh",
@@ -240,7 +240,7 @@ class CannedSignReplyTests(unittest.TestCase):
                 "Hi Nick! 😊 谢谢你发来的照片！你问这间还在不在，以及每个月租金多少。",
                 ZH_BOTH,
                 "谢谢",
-                "稍后",
+                "尽快",
             ),
         )
         for language, own, model, expected, once, time_word in cases:
@@ -248,7 +248,7 @@ class CannedSignReplyTests(unittest.TestCase):
             self.assertEqual(reply, expected)
             self.assertEqual(reply.count(once), 1)
             self.assertIn(time_word, reply)
-            self.assertNotIn("soon", reply.lower())
+            self.assertNotIn("shortly", reply.lower())
             self.assertNotIn("Hi Nick", reply)
             self.assertNotRegex(reply, r"\bHi\s+\w+")
             self.assertEqual(reply.lower().count("you asked whether this unit is available and what the monthly rent is"), 1 if language == "en" else 0)
@@ -256,24 +256,23 @@ class CannedSignReplyTests(unittest.TestCase):
     def test_availability_only_and_rent_only_notes_stay(self):
         available = customer_sign_reply("en", "is it available", "Hi Nick! Thanks for the photo!")
         rent = customer_sign_reply("en", "how much per month", "Hi Nick! The price is RM 1800.")
-        self.assertIn("update you here shortly", available)
+        self.assertIn("as soon as possible", available)
         self.assertIn("You asked whether this unit is available. I will confirm that", available)
         self.assertNotIn("monthly rent is", available)
         self.assertIn("You asked about the monthly rent.", rent)
         self.assertIn("I do not have a price to share yet.", rent)
         self.assertNotIn("RM", rent)
         self.assertNotIn("1800", rent)
-        self.assertNotIn("soon", available.lower())
-        self.assertNotIn("soon", rent.lower())
+        self.assertNotIn("shortly", available.lower())
+        self.assertNotIn("shortly", rent.lower())
 
     def test_time_words_survive_the_followup_filters(self):
-        for language, needle in (("en", "shortly"), ("ms", "sebentar lagi"), ("zh", "稍后")):
+        for language, needle in (("en", "as soon as possible"), ("ms", "secepat mungkin"), ("zh", "尽快")):
             canned = _SIGN_FOLLOWUP[language]
             self.assertIsNone(_SIGN_PROMISE.search(canned))
             self.assertIn(needle, _public_sign_reply(canned, language))
-            self.assertFalse(is_handover_promised(canned))
             self.assertEqual(sanitize_unverified_reply(canned), canned)
-            self.assertNotIn("soon", canned.lower())
+            self.assertNotIn("shortly", canned.lower())
         kept = filter_unearned_followup(
             MS_BOTH,
             handover_happened=False,
@@ -281,12 +280,11 @@ class CannedSignReplyTests(unittest.TestCase):
             language="ms",
         )
         self.assertEqual(kept, MS_BOTH)
-        self.assertIn("akan semak", kept)
-        self.assertIn("sebentar lagi", kept)
+        self.assertIn("secepat mungkin", kept)
 
     def test_prompt_allows_the_time_word_only_on_the_canned_line(self):
-        self.assertIn("update you here shortly", OWN_LISTING_PHONE_RULE)
-        self.assertIn("Do not promise a time in any other sentence", OWN_LISTING_PHONE_RULE)
+        self.assertNotIn("Thanks for the photo! I'll check this unit", OWN_LISTING_PHONE_RULE)
+        self.assertIn("Do not promise a time", OWN_LISTING_PHONE_RULE)
         self.assertIn("do not greet", OWN_LISTING_PHONE_RULE)
         full = build_system_prompt(customer_sent_image=True)
         compact = build_system_prompt(compact=True, customer_sent_image=True)
@@ -314,8 +312,8 @@ class CannedSignReplyTests(unittest.TestCase):
         self.assertEqual(reply.count("You asked whether this unit is available and what the monthly rent is"), 1)
         self.assertNotIn("Hi Nick", reply)
         self.assertNotRegex(reply, r"\bHi\s+\w+")
-        self.assertIn("update you here shortly", reply)
-        self.assertNotIn("soon", reply.lower())
+        self.assertIn("as soon as possible", reply)
+        self.assertNotIn("shortly", reply.lower())
         self.assertNotIn("RM", reply)
         self.assertNotIn("1800", reply)
         self.assertNotIn("1,800", reply)
@@ -332,9 +330,9 @@ class CannedSignReplyTests(unittest.TestCase):
             },
         )
         self.assertEqual(ms["response"].count("Terima kasih"), 1)
-        self.assertIn("sebentar lagi", ms["response"])
+        self.assertIn("secepat mungkin", ms["response"])
         self.assertNotIn("Hi Nick", ms["response"])
-        self.assertNotIn("soon", ms["response"].lower())
+        self.assertNotIn("shortly", ms["response"].lower())
         self.assertNotIn("6830", ms["response"])
         self.assertTrue(ms.get("promises_handover"))
 
@@ -348,7 +346,7 @@ class CannedSignReplyTests(unittest.TestCase):
             },
         )
         self.assertEqual(zh["response"].count("谢谢"), 1)
-        self.assertIn("稍后", zh["response"])
+        self.assertIn("尽快", zh["response"])
         self.assertNotIn("Hi Nick", zh["response"])
         self.assertNotIn("soon", zh["response"].lower())
         self.assertNotIn("6831", zh["response"])
@@ -1092,7 +1090,7 @@ class PhotoStatusWordingAndGreetingTests(unittest.TestCase):
             for line in curt:
                 self.assertNotIn(line, text, name)
         first = _SIGN_FOLLOWUP["en"]
-        self.assertIn("Thanks for the photo! I'll check this unit with our team and update you here shortly.", first)
+        self.assertIn("Thanks for the photo. I have passed it to the team. The assigned agent will contact you as soon as possible.", first)
 
     def test_greeting_during_open_handover_is_not_the_photo_status_line(self):
         generate = MagicMock(return_value={

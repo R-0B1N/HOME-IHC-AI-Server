@@ -173,11 +173,80 @@ def detect_customer_language(text: str) -> str:
 
 _PHOTO_SHOWS_NOTE = re.compile(r"\[photo shows:.*?\]", re.IGNORECASE | re.DOTALL)
 _PHOTO_PLACEHOLDER = re.compile(r"\[customer sent a photo\.?\]", re.IGNORECASE)
+_PHOTO_NOTE_OPEN = "[photo shows:"
+_PHOTO_NOTE_CLOSER = "not offering their own property.]"
+
+
+def _strip_photo_notes_tolerant(text: str) -> str:
+    """Drop each [Photo shows: ...] note even when the OCR text contains ]."""
+    out = []
+    cursor = 0
+    lowered = text.lower()
+    while True:
+        start = lowered.find(_PHOTO_NOTE_OPEN, cursor)
+        if start < 0:
+            out.append(text[cursor:])
+            break
+        out.append(text[cursor:start])
+        rest = text[start:]
+        rest_lower = rest.lower()
+        closer_at = rest_lower.find(_PHOTO_NOTE_CLOSER)
+        if closer_at >= 0:
+            cursor = start + closer_at + len(_PHOTO_NOTE_CLOSER)
+            continue
+        newline = rest.find("\n")
+        segment = rest if newline < 0 else rest[:newline]
+        bracket = segment.rfind("]")
+        if bracket >= 0:
+            cursor = start + bracket + 1
+        else:
+            cursor = start + len(segment)
+    return "".join(out)
+
+
+def photo_show_note_bodies(text: str) -> list:
+    """Inner text of each [Photo shows:] note. A ] inside the OCR does not end the note early."""
+    from app.services.phase0_flags import note_strip_tolerant_enabled
+
+    raw = text or ""
+    if not note_strip_tolerant_enabled():
+        return re.findall(r"\[Photo shows:\s*(.*?)\]", raw, flags=re.IGNORECASE | re.DOTALL)
+    bodies = []
+    lowered = raw.lower()
+    cursor = 0
+    while True:
+        start = lowered.find(_PHOTO_NOTE_OPEN, cursor)
+        if start < 0:
+            break
+        content_start = start + len(_PHOTO_NOTE_OPEN)
+        rest = raw[content_start:]
+        rest_lower = rest.lower()
+        closer_at = rest_lower.find(_PHOTO_NOTE_CLOSER)
+        if closer_at >= 0:
+            bodies.append(rest[:closer_at])
+            cursor = content_start + closer_at + len(_PHOTO_NOTE_CLOSER)
+            continue
+        newline = rest.find("\n")
+        segment = rest if newline < 0 else rest[:newline]
+        bracket = segment.rfind("]")
+        if bracket >= 0:
+            bodies.append(segment[:bracket])
+            cursor = content_start + bracket + 1
+        else:
+            bodies.append(segment)
+            cursor = content_start + len(segment)
+    return bodies
 
 
 def strip_vision_artifacts(text: str) -> str:
     """Customer words only. Drops the vision note and the caption-less placeholder."""
-    cleaned = _PHOTO_SHOWS_NOTE.sub(" ", text or "")
+    from app.services.phase0_flags import note_strip_tolerant_enabled
+
+    source = text or ""
+    if note_strip_tolerant_enabled():
+        cleaned = _strip_photo_notes_tolerant(source)
+    else:
+        cleaned = _PHOTO_SHOWS_NOTE.sub(" ", source)
     cleaned = _PHOTO_PLACEHOLDER.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
@@ -439,14 +508,33 @@ def get_multilingual_handover_wrapup(language: str, customer_name: str = None, p
     """
     Returns polite handover wrap-up message when user requests call or books viewing.
     """
+    from app.services.phase0_flags import signed_handover_wording_enabled
+
     name_str = f" {customer_name}" if customer_name else ""
     prop_str = f" ({property_title})" if property_title else ""
+    if signed_handover_wording_enabled():
+        if language == "zh":
+            return (
+                f"好的，感谢您{name_str}！我们已记录您的需求{prop_str}。"
+                "负责的经纪会尽快联系您。"
+            )
+        if language == "ms":
+            return (
+                f"Terima kasih{name_str}! Kami telah merekodkan permintaan anda{prop_str}. "
+                "Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
+            )
+        return (
+            f"Thank you{name_str}! We have recorded your request{prop_str}. "
+            "The assigned agent will contact you as soon as possible."
+        )
     if language == "zh":
         return f"好的，感谢您{name_str}！😊 我们已记录您的需求{prop_str}。Home IHC 的资深房产专员将尽快致电与您直接联系跟进。"
-    elif language == "ms":
+    if language == "ms":
         return f"Terima kasih{name_str}! 😊 Kami telah merekodkan permintaan anda{prop_str}. Pegawai hartanah kanan dari Home IHC akan menghubungi anda sebentar lagi."
-    else:
-        return f"Thank you{name_str}! 😊 We have recorded your request{prop_str}. A senior property specialist from Home IHC will contact you shortly to follow up directly."
+    return (
+        f"Thank you{name_str}! 😊 We have recorded your request{prop_str}. "
+        "A senior property specialist from Home IHC will contact you shortly to follow up directly."
+    )
 
 
 def get_multilingual_disambiguation_request(language: str, customer_name: str = None) -> str:
@@ -487,9 +575,10 @@ OWN_LISTING_PHONE_RULE = (
     "number in the reply. Never say that the sign uses a company line. "
     "If a listing matched, use that listing. If it did not match, do not greet, "
     "do not thank the customer, and do not write the public reply yourself. "
-    "The only time wording allowed is this canned unmatched-sign line, which the server sends: "
-    "Thanks for the photo! I'll check this unit with our team and update you here shortly. "
-    "Do not promise a time in any other sentence. Do not promise a price, or that the unit is available."
+    "The server sends the photo acknowledgement. Do not quote a canned photo line. "
+    "Do not promise that the team will check a unit or update the customer "
+    "unless a handover note was actually sent. "
+    "Do not promise a time, a price, or that the unit is available."
 )
 
 
@@ -556,6 +645,10 @@ def _assemble_compact_system_prompt(
             "are a buyer question or an unresolved buy-versus-rent question. "
             "A FOR RENT sign is a tenant question, not a buyer question."
         )
+    from app.services.photo_quality import human_history_rule, style_length_rule
+
+    length_rule = style_length_rule()
+    human_rule = human_history_rule()
     return f"""You are Irene Leong, Senior Property Agent at ERA Realtor representing Home IHC ({COMPANY_FULL_NAME}).
 Role: {role_line}
 Language: reply only in {lang}.
@@ -563,7 +656,8 @@ Language: reply only in {lang}.
 Stage: {stage}
 {prop_block}Known customer context: {known}
 
-Write ONE complete WhatsApp reply of at most 90 words. Finish every sentence. Never stop mid-sentence.
+{length_rule}
+{human_rule}
 Never invent listings, prices, sizes, or addresses. Do not promise that a specialist will call, and do not say they will be in touch right away. Do not name a specialist.
 {IMAGE_TURN_NO_MEDIA_REQUEST if customer_sent_image else ""}
 {OWN_LISTING_PHONE_RULE}
@@ -710,10 +804,11 @@ CRITICAL ANTI-REPETITION RULE:
 - If customer has NOT specified property details or explicitly stated their role, ask which category they belong to (Step 2 of the workflow):
   🙋 Personal Buyer | 🤝 Property Agent / Broker | 🏡 Seller / Property Owner."""
 
-    name_instruction = (
-        f"The customer's name is '{customer_name}'. Greet them naturally by name (e.g. 'Hi {customer_name}! 😊'). DO NOT interrogate them for their name."
-        if customer_name else "If the customer mentions their name, address them by name. Do not interrogate."
-    )
+    from app.services.photo_quality import human_history_rule, name_instruction_for, style_length_rule
+
+    name_instruction = name_instruction_for(customer_name, has_prior_intro)
+    human_rule = human_history_rule()
+    length_rule = style_length_rule()
 
     if compact:
         return _assemble_compact_system_prompt(
@@ -754,7 +849,8 @@ Core Operational Directives:
 1. Tone & Fluency: Warm, consultative senior Malaysian negotiator chatting on WhatsApp. Reply strictly in customer's primary language ({customer_language.upper()}). Comprehend local terms (Cantonese: 睇楼 viewing, 铺位 shop; Hokkien: Chhu house; Malay: sewa rent, geran title). Standard tenancy deposit: 2+1 (2 mo security + 1 mo utility) + 1 mo advance.
 2. Strict Grounding: NEVER invent properties or prices. Only reference properties in context. If customer inquires about residential homes (e.g. Semi-D, house, terrace, bungalow, condo), NEVER pitch or substitute commercial shop lots or industrial warehouses! If customer asks for rent, do not pitch sale properties without clarifying.
 3. Viewing & Acknowledgement: When viewing is requested, acknowledge warmly, ask for preferred day/time window, and explain that Home IHC prepares a standard Customer Property Viewing Acknowledgement form prior to inspection. Set "asked_meeting": true only if concrete viewing is confirmed.
-4. Off-Market Consultative Protocol: If 0 matching properties exist in the database for the requested category and area (e.g. Semi-D in Raub), explain warmly that listings for this category in that area are primarily handled off-market directly with private owners and landlords. Ask 1-2 consultative qualification questions (preferred budget range, specific neighborhood/area) and offer to scout off-market options. NEVER substitute commercial or industrial properties for a residential request.
+4. Off-Market Consultative Protocol: If 0 matching properties exist in the database for the requested category and area (e.g. Semi-D in Raub), explain warmly that listings for this category in that area are primarily handled off-market directly with private owners and landlords. Ask one question (preferred budget range or a specific neighborhood). NEVER substitute commercial or industrial properties for a residential request.
+{human_rule}
 5. Handover wording: Do not promise that a specialist will call, and do not say anyone will be in touch right away. Do not name a specialist. Leave "asked_meeting" and "promises_handover" unset. The server decides handover from the customer's own words.
 6. Media Handling: If customer sends image/doc without text, ask how to assist regarding that property/document. Never say "image not received".
 7. Out-of-Scope Redirection: If the customer asks for something out of scope (e.g. job vacancies, non-property services, personal matters) before/without sufficient property information -> set "is_out_of_context": true and redirect directly to Senior Agent Irene Leong ({IRENE_DISPLAY_PHONE}) and our management team. NEVER refer to any email address.

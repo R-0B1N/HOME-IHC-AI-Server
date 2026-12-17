@@ -28,6 +28,26 @@ llm_client = OpenAI(
 # returns an empty description and the turn continues.
 PHOTO_VISION_MAX_TOKENS = 80
 _PHOTO_VISION_IMAGES = 2
+# Raised read budget is a request parameter only. The vLLM server config is unchanged.
+# A call that does not fit the server context still returns "" and the turn continues.
+_PHOTO_VISION_TOKENS_RAISED = 160
+_PHOTO_VISION_IMAGES_RAISED = 4
+
+
+def active_vision_max_tokens() -> int:
+    from app.services.phase0_flags import vision_read_budget_enabled
+
+    if vision_read_budget_enabled():
+        return _PHOTO_VISION_TOKENS_RAISED
+    return PHOTO_VISION_MAX_TOKENS
+
+
+def active_vision_image_limit() -> int:
+    from app.services.phase0_flags import vision_read_budget_enabled
+
+    if vision_read_budget_enabled():
+        return _PHOTO_VISION_IMAGES_RAISED
+    return _PHOTO_VISION_IMAGES
 _NO_VISION_TEXT = re.compile(
     r"^(?:none|n/?a|empty|no(?:\s+visible)?\s+text|unreadable|not readable|"
     r"i (?:can(?:not|'t)|could not) (?:read|see)(?:\s+any)?(?:\s+text)?\.?)$",
@@ -85,7 +105,7 @@ def describe_customer_photos(images) -> str:
         ),
     }]
     added = 0
-    for img in list(images)[:_PHOTO_VISION_IMAGES]:
+    for img in list(images)[:active_vision_image_limit()]:
         part = customer_image_part(img)
         if part:
             parts.append(part)
@@ -105,7 +125,7 @@ def describe_customer_photos(images) -> str:
                 },
                 {"role": "user", "content": parts},
             ],
-            max_tokens=PHOTO_VISION_MAX_TOKENS,
+            max_tokens=active_vision_max_tokens(),
             temperature=0.0,
             timeout=12.0,
         )
@@ -359,7 +379,9 @@ _PHOTO_FRAMING = re.compile(
 
 def photo_show_segments(prompt: str) -> list:
     """OCR inside each [Photo shows:] note, without the framing sentence."""
-    notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt or "", flags=re.IGNORECASE | re.DOTALL)
+    from app.services.system_prompts import photo_show_note_bodies
+
+    notes = photo_show_note_bodies(prompt or "")
     segments = []
     for note in notes:
         body = _PHOTO_FRAMING.sub(" ", note or "")
@@ -374,7 +396,9 @@ def photo_shows_body(prompt: str) -> str:
     segments = photo_show_segments(prompt)
     if segments:
         return " ".join(segments).strip()
-    notes = re.findall(r"\[Photo shows:\s*(.*?)\]", prompt or "", flags=re.IGNORECASE | re.DOTALL)
+    from app.services.system_prompts import photo_show_note_bodies
+
+    notes = photo_show_note_bodies(prompt or "")
     parts = [re.sub(r"\s+", " ", note).strip() for note in notes if note and note.strip()]
     return " ".join(parts).strip()
 
@@ -997,7 +1021,12 @@ Output format:
 
     # 2. Seller intake. Keyword scan uses the customer's own words so a sign's 出售
     # cannot become seller_intake after the photo short-circuit above.
-    seller_text = strip_vision_artifacts(prompt or "").lower()
+    seller_text = strip_vision_artifacts(prompt or "")
+    from app.services.role_contract import is_explicit_seller_statement
+
+    if is_explicit_seller_statement(seller_text):
+        return _log_turn_intent("seller_intake", "fallback")
+    seller_text = seller_text.lower()
     if any(k in seller_text for k in [
         "出售", "想卖", "放盘", "出让", "割爱", "卖地", "卖屋", "酒楼出售", "厂房出售", "店铺出售",
         "jual", "nak jual", "owner nak jual", "tuan tanah", "valuation", "nilai tanah", "let go", "sell my", "sell land", "sell property"

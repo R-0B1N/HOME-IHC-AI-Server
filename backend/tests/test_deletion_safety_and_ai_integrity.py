@@ -439,7 +439,7 @@ class TestDeletionSafetyAndAIIntegrity(unittest.TestCase):
                 contact_name="Nick"
             )
             self.assertTrue(result_human.get("handover", False))
-            self.assertIn("senior property specialist", result_human.get("response", "").lower())
+            self.assertIn("assigned agent will contact you as soon as possible", result_human.get("response", "").lower())
 
 
 if __name__ == "__main__":

@@ -175,6 +175,17 @@ def premature_seller_hot_lead(
     role_clean = str(role or collected.get("customer_category") or "").strip().lower()
     if role_clean not in {"seller", "owner", "landlord"}:
         return False
+    from app.services.phase0_flags import seller_early_handover_enabled
+    from app.services.role_contract import grounded_town, grounded_type, own_asking_price
+
+    # Landlord timing stays as it is. Seller early handover is an open question
+    # and stays off unless SELLER_EARLY_HANDOVER_ENABLED is set.
+    if seller_early_handover_enabled() and role_clean in {"seller", "owner"}:
+        has_type = bool(grounded_type(collected, raw_text or ""))
+        has_town = bool(grounded_town(collected, raw_text or ""))
+        has_price = _has_real_asking_price(collected) or bool(own_asking_price(raw_text or ""))
+        if has_type and (has_town or has_price):
+            return False
     if is_explicit_handover_request(raw_text or ""):
         return False
     raw_lower = (raw_text or "").lower()
@@ -687,11 +698,7 @@ _PHOTO_REQUEST_NOTE = re.compile(
     re.IGNORECASE,
 )
 
-_SIGN_FOLLOWUP = {
-    "zh": "谢谢你发来的照片！我会先和团队核对这个单位，稍后在这里通知你。",
-    "ms": "Terima kasih atas gambarnya! Saya akan semak unit ini dengan pasukan kami dan maklumkan anda di sini sebentar lagi.",
-    "en": "Thanks for the photo! I'll check this unit with our team and update you here shortly.",
-}
+from app.services.photo_quality import PHOTO_ACK_HANDOVER as _SIGN_FOLLOWUP
 
 _PHOTO_ALREADY_WITH_TEAM = {
     "zh": "谢谢，我们已经收到你的照片，团队正在查看。",
@@ -1147,6 +1154,10 @@ def _listing_specific_source(prop: dict, text: str) -> str:
         address = re.sub(r"\s+", " ", str((prop or {}).get(field) or "").strip().lower())
         if address and len(address) >= 8 and address in blob:
             return "address"
+    from app.services.phase0_flags import listing_match_strict_enabled
+
+    if listing_match_strict_enabled():
+        return ""
     return "title"
 
 
@@ -1179,6 +1190,10 @@ def evaluate_captionless_photo_listing(prop: dict, criteria: dict, text: str) ->
     if not prop:
         return {"accept": False, "source": None, "reason": None}
     source = _listing_specific_source(prop, text)
+    from app.services.phase0_flags import listing_match_strict_enabled
+
+    if listing_match_strict_enabled() and source not in {"title", "address"}:
+        return {"accept": False, "source": None, "reason": "not_specific"}
     wanted = _wanted_photo_transaction(criteria)
     offers = _listing_transaction_offers(prop)
     if wanted and offers and wanted not in offers:
@@ -1226,15 +1241,23 @@ def guard_own_staff_phone_reply(
     text = reply or ""
     if not text:
         return text
+    from app.services.phase0_flags import staff_reply_swap_guard_enabled
+
     staff_numbers = default_suppression_numbers(extra_numbers)
     has_digits = reply_contains_staff_phone(text, extra_numbers)
     fuzzy = suppressed_phone_like(text, staff_numbers)
     printed = captionless and reply_quotes_printed_number(text, photo_text)
     callish = bool(_PHOTO_REQUEST_NOTE.search(text))
     replace = False
-    if staff_hit and not listing_matched:
+    # A real listing match keeps the listing answer. Strip a phone sentence
+    # instead of swapping the whole reply for the photo acknowledgement.
+    if staff_reply_swap_guard_enabled() and listing_matched:
+        replace = False
+    elif staff_hit and not listing_matched:
         replace = True
-    elif staff_hit and (has_digits or callish):
+    elif staff_hit and (has_digits or callish) and not (
+        staff_reply_swap_guard_enabled() and listing_matched
+    ):
         replace = True
     elif has_digits and callish:
         replace = True
@@ -1410,11 +1433,20 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                     f"yang akan membantu anda secara langsung sebentar lagi."
                 )
             else:
-                thank_you_resp = (
-                    f"Thank you for contacting Home IHC{name_suffix}! 😊 "
-                    f"We have noted your message for our senior specialist {specialist_display}, "
-                    f"who will assist you directly shortly."
-                )
+                from app.services.phase0_flags import signed_handover_wording_enabled
+
+                if signed_handover_wording_enabled():
+                    thank_you_resp = (
+                        f"Thank you for contacting Home IHC{name_suffix}! "
+                        f"We have noted your message for {specialist_display}. "
+                        "The assigned agent will contact you as soon as possible."
+                    )
+                else:
+                    thank_you_resp = (
+                        f"Thank you for contacting Home IHC{name_suffix}! 😊 "
+                        f"We have noted your message for our senior specialist {specialist_display}, "
+                        f"who will assist you directly shortly."
+                    )
             return {
                 "response": thank_you_resp,
                 "handover": False,
@@ -1557,16 +1589,28 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     matched_prop = None
     sign_contact = {}
     this_turn_photo_no_match = False
-    if captionless_photo or extract_phone_candidates(raw_text):
-        sign_contact = resolve_sign_contact(raw_text)
+    from app.services.photo_quality import is_business_card_turn
+
+    business_card_turn = is_business_card_turn(raw_text)
+    if business_card_turn:
+        # A contact card is not a property sign. Do not fuzzy-match a listing
+        # from the card, and do not arm the unmatched-sign handover.
+        sign_photo_with_text = False
+    else:
+        if captionless_photo or extract_phone_candidates(raw_text):
+            sign_contact = resolve_sign_contact(raw_text)
+        sign_photo_with_text = (
+            not captionless_photo
+            and not is_seller_or_agent_turn
+            and (bool(images) or "[photo shows:" in (raw_text or "").lower())
+            and _recognised_sign_photo(raw_text, sign_contact)
+        )
     session["sign_contact"] = sign_contact
-    sign_photo_with_text = (
-        not captionless_photo
+    if (
+        not business_card_turn
+        and (captionless_photo or sign_photo_with_text)
         and not is_seller_or_agent_turn
-        and (bool(images) or "[photo shows:" in (raw_text or "").lower())
-        and _recognised_sign_photo(raw_text, sign_contact)
-    )
-    if (captionless_photo or sign_photo_with_text) and not is_seller_or_agent_turn:
+    ):
         # This turn only. A session is keyed by phone, so yesterday's Putrajaya
         # listing must not ride along on a caption-less sign photo. A staff
         # number on the sign is not a listing: agent_phone is shared.
@@ -1602,6 +1646,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 session["photo_no_match"] = True
                 session["photo_reject_reason"] = reject_reason
                 logger.info("photo_no_match armed reason=%s", reject_reason)
+    elif business_card_turn:
+        matched_prop = None
     elif not is_seller_or_agent_turn:
         matched_prop = find_matching_property(raw_text)
         if matched_prop:
@@ -1978,7 +2024,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         "see photo", "show photo", "相片", "照片",
     )
     own_lower = own_words.lower()
-    keyword_hit = any(word in own_lower for word in photo_words)
+    legacy_keyword_hit = any(word in own_lower for word in photo_words)
+    from app.services.photo_quality import photo_request_keyword
+
+    keyword_hit = photo_request_keyword(own_words, legacy_hit=legacy_keyword_hit)
     model_hit = bool(asked_photos) and bool(own_lower)
     is_photo_request = (keyword_hit or model_hit) and has_prior_conversation
 
@@ -2186,6 +2235,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     resolved_agent = collected_data.get("customer_category") or session.get("current_agent") or "BUYER"
     session["current_agent"] = str(resolved_agent).upper()
     session["collected_data"] = collected_data
+    reply_before_guard = response_text
     response_text = guard_own_staff_phone_reply(
         response_text,
         staff_hit=bool((sign_contact or {}).get("staff_hit")),
@@ -2218,6 +2268,33 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             )
         promises_handover = True
         handover_promised = True
+
+    from app.services.phase0_flags import staff_reply_swap_guard_enabled
+    from app.services.photo_quality import (
+        apply_style_contract,
+        guard_unbacked_photo_promise,
+        reply_was_swapped_to_photo_ack,
+    )
+
+    turn_has_image = _turn_has_photo(actual_text, images)
+    handover_backed = bool(this_turn_photo_no_match or handover)
+    response_text = guard_unbacked_photo_promise(
+        response_text,
+        turn_has_image=turn_has_image,
+        handover_backed=handover_backed,
+        language=customer_lang,
+    )
+    if staff_reply_swap_guard_enabled() and reply_was_swapped_to_photo_ack(reply_before_guard, response_text):
+        if not handover_backed:
+            images_to_send = []
+            session.pop("interested_property", None)
+            matched_prop = None
+    photo_reply_preserved = handover_backed and turn_has_image
+    response_text = apply_style_contract(
+        response_text,
+        first_contact=not has_assistant_in_history,
+        preserve=photo_reply_preserved,
+    )
 
     # Persist updated multi-intent memory and profile to Customer table
     MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
@@ -2534,10 +2611,18 @@ def _minimal_reply_prompt(
         intent_example = "tenant" if customer_sent_image else "buyer"
     lang = (customer_language or "en").upper()
     photo_rule = f" {IMAGE_TURN_NO_MEDIA_REQUEST}" if customer_sent_image else ""
+    from app.services.photo_quality import human_history_rule, style_length_rule
+    from app.services.phase0_flags import style_contract_enabled
+
+    length_line = (
+        style_length_rule()
+        if style_contract_enabled()
+        else "Write at most 4 complete sentences and end with punctuation."
+    )
     return (
         f"You are Irene Leong of ERA Realtor / Home IHC.{who} Reply only in {lang}. {track} "
-        f"{photo_rule} {OWN_LISTING_PHONE_RULE} "
-        "Write at most 4 complete sentences and end with punctuation. "
+        f"{photo_rule} {OWN_LISTING_PHONE_RULE} {human_history_rule()} "
+        f"{length_line} "
         f'Output JSON only: {{"response": "...", "intent": "{intent_example}"}}'
     )
 
