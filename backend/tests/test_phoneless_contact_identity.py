@@ -1,3 +1,7 @@
+# These tests post unsigned Chatwoot webhooks. Allow that explicitly so they
+# keep passing after WEBHOOK_ALLOW_UNSIGNED's default is turned off.
+import os as _os
+_os.environ.setdefault("WEBHOOK_ALLOW_UNSIGNED", "1")
 """Phone-less Chatwoot contacts: merge, alerts, bypass, acknowledgement, reset, transcripts, sync."""
 
 import asyncio

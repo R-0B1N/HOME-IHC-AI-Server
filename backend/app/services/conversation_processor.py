@@ -699,6 +699,10 @@ class ConversationQueueProcessor:
                                     f"{backend_public_url}/api/v1/documents/proxy/"
                                     f"{urllib.parse.quote(clean_doc_name)}?url={encoded_url}"
                                 )
+                                from app.core.security import append_link_token
+                                mobile_viewer_url = append_link_token(
+                                    mobile_viewer_url, "doc_proxy", data_url
+                                )
                                 preview_caption = (
                                     f"📄 **Client Document Received**: `{clean_doc_name}`\n"
                                     f"📱 *Mobile Preview (Page 1)* rendered below.\n"

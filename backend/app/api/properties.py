@@ -1,3 +1,4 @@
+from app.core.auth import get_current_user
 import datetime
 from fastapi import APIRouter, Depends, BackgroundTasks
 from sqlalchemy.orm import Session
@@ -22,7 +23,8 @@ def serialize_property(p: Property):
     res["has_embedding_suitability"] = p.embedding_suitability is not None
     return res
 
-router = APIRouter()
+# Security hotfix: every properties route requires a logged-in dashboard user.
+router = APIRouter(dependencies=[Depends(get_current_user)])
 
 # Background Sync State Tracker
 _sync_state = {

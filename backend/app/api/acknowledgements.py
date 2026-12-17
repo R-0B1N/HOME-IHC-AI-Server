@@ -18,7 +18,40 @@ from app.services.viewing_service import (
     reschedule_viewing_form
 )
 
-router = APIRouter()
+# Security hotfix: login required for all routes; /{form_id}/download also accepts a signed link token.
+
+from fastapi import Request
+from fastapi.security import HTTPAuthorizationCredentials
+from typing import Optional as _Optional
+from app.core.auth import get_db as _auth_get_db, security_scheme, user_from_optional_credentials
+from app.core.security import verify_link_token
+
+ACK_DOWNLOAD_SCOPE = "ack_download"
+
+
+def require_login_or_signed_download(
+    request: Request,
+    credentials: _Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db: Session = Depends(_auth_get_db),
+):
+    """
+    Logged-in dashboard user, OR, only for GET /{form_id}/download, a valid signed
+    ?token= link (links posted in Chatwoot private notes, opened in a browser).
+    """
+    if user_from_optional_credentials(credentials, db) is not None:
+        return
+    route_path = getattr(request.scope.get("route"), "path", "") or ""
+    if request.method == "GET" and route_path.endswith("/{form_id}/download"):
+        form_id = (request.path_params or {}).get("form_id")
+        if form_id and verify_link_token(ACK_DOWNLOAD_SCOPE, str(form_id), request.query_params.get("token")):
+            return
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication credentials required",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+router = APIRouter(dependencies=[Depends(require_login_or_signed_download)])
 
 def get_db():
     db = SessionLocal()

@@ -8,7 +8,8 @@ and dispatch transcripts directly to customers via WhatsApp/Chatwoot.
 import logging
 from typing import Optional, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from app.core.auth import get_current_user
 from pydantic import BaseModel, Field
 
 from app.services import chatwoot
@@ -17,6 +18,7 @@ from app.services.transcript import generate_conversation_transcript_pdf
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
+    dependencies=[Depends(get_current_user)],  # security hotfix
     prefix="/api/v1/conversations",
     tags=["Transcripts"]
 )

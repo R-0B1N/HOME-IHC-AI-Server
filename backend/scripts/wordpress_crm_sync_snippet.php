@@ -6,11 +6,42 @@
  * 1. Go to WordPress Admin -> WPCode -> Add Snippet -> Add Your Custom Code (PHP Snippet).
  * 2. Paste this entire code into the code box.
  * 3. Set Code Type to "PHP Snippet", Active: ON, and click "Save Snippet".
+ * 4. To sign syncs, set the same value as the API env WORDPRESS_WEBHOOK_SECRET.
+ *    Do not paste the secret into this file. Use one of:
+ *      wp-config.php:  define('CRM_WEBHOOK_SECRET', 'the-same-value');
+ *      or the WordPress option crm_webhook_secret.
+ *    The snippet sends that value as the X-CRM-Webhook-Secret header when it is set.
+ *    Until the secret is installed, the API still accepts unsigned syncs
+ *    (WORDPRESS_WEBHOOK_ALLOW_UNSIGNED defaults to on). After WordPress is sending
+ *    the header, set WORDPRESS_WEBHOOK_ALLOW_UNSIGNED=0 on the API.
  */
 
 // Define CRM Backend Webhook URL
 if (!defined('CRM_WEBHOOK_URL')) {
     define('CRM_WEBHOOK_URL', 'https://database.bentongland.com.my/api/v1/wordpress/property');
+}
+
+/**
+ * Shared secret for the CRM sync header. Read from a constant or option, never hardcoded.
+ */
+function bentongland_crm_webhook_secret() {
+    if (defined('CRM_WEBHOOK_SECRET') && is_string(CRM_WEBHOOK_SECRET) && CRM_WEBHOOK_SECRET !== '') {
+        return CRM_WEBHOOK_SECRET;
+    }
+    $option = get_option('crm_webhook_secret', '');
+    if (is_string($option) && $option !== '') {
+        return $option;
+    }
+    return '';
+}
+
+function bentongland_crm_webhook_headers() {
+    $headers = array('Content-Type' => 'application/json');
+    $secret = bentongland_crm_webhook_secret();
+    if ($secret !== '') {
+        $headers['X-CRM-Webhook-Secret'] = $secret;
+    }
+    return $headers;
 }
 
 // 1. Hook into Post Save / Publish / Update
@@ -126,7 +157,7 @@ function sync_bentongland_to_crm($post_id, $post, $update) {
         'redirection' => 5,
         'httpversion' => '1.1',
         'blocking'    => false, // Asynchronous non-blocking to prevent WP save lag
-        'headers'     => array('Content-Type' => 'application/json'),
+        'headers'     => bentongland_crm_webhook_headers(),
         'body'        => wp_json_encode($payload),
     ));
 

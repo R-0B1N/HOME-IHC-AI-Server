@@ -17,7 +17,7 @@ router = APIRouter()
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=0)
-from app.core.auth import require_admin, security_scheme, get_current_user, get_db
+from app.core.auth import require_admin, security_scheme, get_current_user, get_db  # get_current_user: security hotfix
 from app.core.security import verify_report_download_token
 
 
@@ -68,12 +68,12 @@ class AIToggleState(BaseModel):
     enabled: bool
 
 @router.get("/ai-status", response_model=AIToggleState)
-def get_ai_status(environment: Optional[str] = None):
+def get_ai_status(environment: Optional[str] = None, _user=Depends(get_current_user)):
     enabled = get_system_toggle("master_ai_enabled", default=True, env=environment)
     return {"enabled": enabled}
 
 @router.post("/ai-status", response_model=AIToggleState)
-def set_ai_status(state: AIToggleState, environment: Optional[str] = None):
+def set_ai_status(state: AIToggleState, environment: Optional[str] = None, _user=Depends(get_current_user)):
     set_system_toggle("master_ai_enabled", state.enabled, env=environment)
     
     if state.enabled:
@@ -109,14 +109,14 @@ def set_staging_ai_status(state: AIToggleState, admin=Depends(require_admin)):
 
 
 @router.get("/followup-status", response_model=AIToggleState)
-def get_followup_status(environment: Optional[str] = None):
+def get_followup_status(environment: Optional[str] = None, _user=Depends(get_current_user)):
     """Retrieves current Lead Follow-up / Nurturing engine toggle state."""
     enabled = get_system_toggle("lead_nurturing_enabled", default=True, env=environment)
     return {"enabled": enabled}
 
 
 @router.post("/followup-status", response_model=AIToggleState)
-def set_followup_status(state: AIToggleState, environment: Optional[str] = None):
+def set_followup_status(state: AIToggleState, environment: Optional[str] = None, _user=Depends(get_current_user)):
     """Toggles Lead Follow-up / Nurturing engine state in real time and synchronizes config."""
     set_system_toggle("lead_nurturing_enabled", state.enabled, env=environment)
     

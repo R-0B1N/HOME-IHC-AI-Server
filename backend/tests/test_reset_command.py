@@ -1,3 +1,7 @@
+# These tests post unsigned Chatwoot webhooks. Allow that explicitly so they
+# keep passing after WEBHOOK_ALLOW_UNSIGNED's default is turned off.
+import os as _os
+_os.environ.setdefault("WEBHOOK_ALLOW_UNSIGNED", "1")
 """
 Unit test suite for /reset command handling and message history isolation.
 Verifies that:

@@ -14,6 +14,16 @@ logger.setLevel(logging.INFO)
 
 router = APIRouter()
 
+
+def _unsigned_webhooks_allowed() -> bool:
+    """True when WEBHOOK_ALLOW_UNSIGNED is unset (the default) or explicitly on.
+
+    Set WEBHOOK_ALLOW_UNSIGNED=0 to reject webhooks whose signing secret is not configured.
+    A configured secret is always verified; this flag does not bypass a bad signature.
+    """
+    from app.core.security import unsigned_webhook_allowed
+    return unsigned_webhook_allowed("WEBHOOK_ALLOW_UNSIGNED")
+
 # Setup Redis connection for debouncing
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
@@ -47,19 +57,32 @@ async def whatsapp_webhook(request: Request):
     Handles WhatsApp Webhook Event Notifications.
     Validates HMAC SHA256 signature using raw body and offloads to Celery.
     """
+    if not WHATSAPP_APP_SECRET and not _unsigned_webhooks_allowed():
+        logger.error(
+            "WHATSAPP_APP_SECRET is not configured and WEBHOOK_ALLOW_UNSIGNED is off; "
+            "rejecting WhatsApp webhook."
+        )
+        raise HTTPException(status_code=403, detail="Webhook signature verification not configured")
+
+    if not WHATSAPP_APP_SECRET:
+        logger.warning(
+            "Accepting unsigned WhatsApp webhook because WHATSAPP_APP_SECRET is unset "
+            "and WEBHOOK_ALLOW_UNSIGNED defaults to on."
+        )
+
     if WHATSAPP_APP_SECRET:
-        signature = request.headers.get("X-Hub-Signature-256")
-        if not signature:
-            raise HTTPException(status_code=403, detail="Missing signature")
-            
-        raw_body = getattr(request.state, "raw_body", b"")
+        signature = request.headers.get("X-Hub-Signature-256") or ""
+        raw_body = await request.body()
         expected_sig = "sha256=" + hmac.new(
             WHATSAPP_APP_SECRET.encode("utf-8"),
             raw_body,
             hashlib.sha256
         ).hexdigest()
-        
-        if not hmac.compare_digest(expected_sig, signature):
+        try:
+            signature_ok = bool(signature) and hmac.compare_digest(expected_sig, signature)
+        except Exception:
+            signature_ok = False
+        if not signature_ok:
             logger.error("Invalid WhatsApp webhook signature.")
             raise HTTPException(status_code=403, detail="Invalid signature")
 
@@ -99,6 +122,19 @@ async def chatwoot_webhook(request: Request):
     """
     raw_body = await request.body()
     
+    if not CHATWOOT_WEBHOOK_SECRET and not _unsigned_webhooks_allowed():
+        logger.error(
+            "CHATWOOT_WEBHOOK_SECRET is not configured and WEBHOOK_ALLOW_UNSIGNED is off; "
+            "ignoring Chatwoot webhook."
+        )
+        return {"status": "ignored", "reason": "Webhook signature verification not configured"}
+
+    if not CHATWOOT_WEBHOOK_SECRET:
+        logger.warning(
+            "Accepting unsigned Chatwoot webhook because CHATWOOT_WEBHOOK_SECRET is unset "
+            "and WEBHOOK_ALLOW_UNSIGNED defaults to on."
+        )
+
     if CHATWOOT_WEBHOOK_SECRET:
         signature = request.headers.get("X-Chatwoot-Signature")
         if not signature:
@@ -138,12 +174,15 @@ async def chatwoot_webhook(request: Request):
         if signature.startswith("sha256="):
             received_hash = signature[7:]
             
-        valid = (
-            hmac.compare_digest(expected_hex, received_hash) or 
-            hmac.compare_digest(expected_b64, received_hash) or
-            hmac.compare_digest(legacy_expected_hex, received_hash)
-        )
-        
+        try:
+            valid = (
+                hmac.compare_digest(expected_hex, received_hash) or
+                hmac.compare_digest(expected_b64, received_hash) or
+                hmac.compare_digest(legacy_expected_hex, received_hash)
+            )
+        except Exception:
+            valid = False
+
         if not valid:
             logger.error(
                 f"Invalid Chatwoot webhook signature. Received: {signature}, "
@@ -351,8 +390,17 @@ async def chatwoot_webhook(request: Request):
                     )
                 else:
                     backend_url = os.getenv("BACKEND_PUBLIC_URL", "https://api.bentongland.com.my").rstrip("/")
-                    view_url = f"{backend_url}/api/v1/documents/view/{doc_hash or form_no}"
-                    download_url = f"{backend_url}/api/v1/acknowledgements/{form_no}/download"
+                    from app.core.security import append_link_token
+                    view_url = append_link_token(
+                        f"{backend_url}/api/v1/documents/view/{doc_hash or form_no}",
+                        "doc_view",
+                        doc_hash or form_no,
+                    )
+                    download_url = append_link_token(
+                        f"{backend_url}/api/v1/acknowledgements/{form_no}/download",
+                        "ack_download",
+                        form_no,
+                    )
 
                     note_msg = (
                         f"📄 **Customer Property Viewing Acknowledgement Generated**\n\n"
