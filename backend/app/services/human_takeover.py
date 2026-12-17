@@ -50,15 +50,6 @@ PAUSE_NOTE = (
 RESUME_NOTE = "AI replies resumed for this conversation."
 
 
-_pause_now = time.time
-
-
-def set_pause_clock(clock) -> None:
-    """Tests and the simulator inject a clock. Production uses time.time."""
-    global _pause_now
-    _pause_now = clock or time.time
-
-
 def pause_note_text(language: str = "en") -> str:
     from app.services.canned_lines import line
 
