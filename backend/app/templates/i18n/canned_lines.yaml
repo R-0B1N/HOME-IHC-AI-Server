@@ -3,17 +3,17 @@
 greeting:
   menu:
     en: "Good day{name}! I'm Irene Leong, a Senior Property Agent from ERA Realtor representing Home IHC. Here is my digital name card: {card}. To send you the most relevant information, may I know which category you belong to? Personal Buyer, Property Agent / Broker, or Seller / Property Owner."
-    ms: "Selamat sejahtera{name}! Saya Irene Leong dari ERA Realtor mewakili Home IHC. Ini kad nama digital saya: {card}. Boleh saya tahu anda pembeli, ejen, atau penjual?"
-    zh: "您好{name}！我是 ERA Realtor 的 Irene Leong，代表 Home IHC。这是我的电子名片：{card}。请问您是买家、经纪，还是卖家？"
+    ms: "Selamat sejahtera{name}! Saya Irene Leong, Ejen Hartanah Kanan (Senior Property Agent) dari ERA Realtor yang mewakili Home IHC. Ini kad nama digital saya: {card}. Untuk menghantar maklumat yang paling sesuai kepada anda, boleh saya tahu anda dalam kategori yang mana? Personal Buyer, Property Agent / Broker, atau Seller / Property Owner."
+    zh: "您好{name}！我是 Irene Leong，ERA Realtor 的资深房产经纪（Senior Property Agent），代表 Home IHC。这是我的电子名片：{card}。为了给您发送最合适的资料，请问您属于以下哪一类？Personal Buyer、Property Agent / Broker，还是 Seller / Property Owner？"
 photo:
   ack_handover:
     en: "Thanks for the photo. I have passed it to the team. The assigned agent will contact you as soon as possible."
     ms: "Terima kasih atas gambarnya. Saya telah serahkannya kepada pasukan. Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
-    zh: "谢谢你发来的照片。我已经转交给团队。负责的经纪会尽快联系你。"
+    zh: "谢谢您发来的照片。我已经转交给团队。负责的经纪会尽快联系您。"
   ack_plain:
     en: "Thanks, I can see the photo."
     ms: "Terima kasih, saya nampak gambarnya."
-    zh: "谢谢，我看到照片了。"
+    zh: "谢谢，我看到您的照片了。"
 handover:
   line:
     en: "Thank you{name}! We have recorded your request{property}. The assigned agent will contact you as soon as possible."
