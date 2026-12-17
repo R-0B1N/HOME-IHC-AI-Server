@@ -1768,20 +1768,32 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
 
-    # Step 2: Role assigned and NO property info provided -> ask premature questions
-    if explicit_category and not has_msg_property_info:
-        collected_data["introduced"] = True
-        session["introduced"] = True
-        session["collected_data"] = collected_data
-        session["current_agent"] = explicit_category.upper()
-        premature_msg = get_multilingual_premature_questions(explicit_category, customer_lang, current_user_name)
-        MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
-        return {
-            "response": premature_msg,
-            "handover": False,
-            "images_to_send": [],
-            "updated_session": session
-        }
+    # One intake question per turn. Starts when a category is chosen and
+    # continues until each item has been answered or skipped.
+    photo_turn_for_intake = bool(images) or "[photo shows:" in (raw_text or "").lower()
+    if not photo_turn_for_intake and not is_explicit_handover_request(own_words or raw_text):
+        from app.services.qualification_questions import qualification_turn
+
+        intake_reply = qualification_turn(
+            session,
+            collected_data,
+            explicit_category,
+            customer_lang,
+            turn_text=raw_text,
+        )
+        if intake_reply:
+            collected_data["introduced"] = True
+            session["introduced"] = True
+            session["collected_data"] = collected_data
+            if explicit_category:
+                session["current_agent"] = explicit_category.upper()
+            MultiIntentMemoryTracker.persist_customer_memory(phone_number, session)
+            return {
+                "response": intake_reply,
+                "handover": False,
+                "images_to_send": [],
+                "updated_session": session,
+            }
 
     # Step 1: Customer Ingress without prior introduction, category, or property info -> Greet & present Step 2 categories
     has_assistant_in_history = bool(

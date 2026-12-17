@@ -364,61 +364,12 @@ def get_multilingual_greeting(language: str, customer_name: str = None) -> str:
 
 
 def get_multilingual_premature_questions(role: str, language: str, customer_name: str = None) -> str:
-    """
-    Returns tailored exploratory/premature qualification questions when role is assigned
-    but no property information has been provided yet (Step 2 of workflow).
-    """
-    name_str = f" {customer_name}" if customer_name else ""
-    role_clean = (role or "buyer").lower()
-    
-    if role_clean in ["seller", "owner", "landlord"]:
-        if language == "zh":
-            return (
-                f"感谢您的信任{name_str}！😊 请问您的房产/土地位于哪一个区域（如 Bentong、Raub 或 Karak）？"
-                f"是住宅、商业店面还是农业地（占地多大）？您的预期售价是多少呢？如果有地契（Geran）照片也欢迎随时发给我核对评估。"
-            )
-        elif language == "ms":
-            return (
-                f"Terima kasih atas kepercayaan anda{name_str}! 😊 Boleh kongsikan di mana lokasi hartanah/tanah anda (seperti Bentong, Raub, atau Karak), "
-                f"jenis hartanah atau keluasan tanah, dan anggaran harga jualan yang anda inginkan? Jika ada salinan geran, boleh hantarkan kepada saya untuk penilaian awal."
-            )
-        else:
-            return (
-                f"Thank you for reaching out{name_str}! 😊 Could you share where your property or land is located (e.g. Bentong, Raub, or Karak), "
-                f"the property type or size/acreage, and your expected asking price? If you have a land title (Geran) copy or photos, feel free to share them as well."
-            )
-    elif role_clean in ["agent", "broker"]:
-        if language == "zh":
-            return (
-                f"您好{name_str}！非常欢迎同行合作 🤝 请问方便分享您的所属经纪公司名称和 REN 编号吗？"
-                f"另外您客户目前正在寻找哪一个区域、什么类型及预算的房产进行配对呢？"
-            )
-        elif language == "ms":
-            return (
-                f"Selamat sejahtera{name_str}! Kami mengalu-alukan kerjasama ejen 🤝 Boleh kongsikan nama agensi dan nombor REN anda? "
-                f"Selain itu, apakah jenis hartanah, kawasan, dan anggaran bajet yang dicari oleh pelanggan anda untuk tujuan padanan?"
-            )
-        else:
-            return (
-                f"Hello{name_str}! We welcome co-broking collaboration 🤝 Could you kindly share your agency name and REN registration number? "
-                f"Also, what property type, location, and budget range is your client currently looking for?"
-            )
-    else:  # buyer / tenant / default
-        if language == "zh":
-            return (
-                f"太好了{name_str}！😊 请问您预计想在哪个区域寻找房产（例如 Bentong、Raub 或 Karak）？"
-                f"心仪的是农业地/榴莲园、住宅还是商业店面？大约的预算在什么范围呢？"
-            )
-        elif language == "ms":
-            return (
-                f"Bagus sekali{name_str}! 😊 Boleh saya tahu kawasan mana yang anda minati (contohnya Bentong, Raub, atau Karak)? "
-                f"Jenis hartanah apa yang anda cari (tanah pertanian/dusun, rumah kediaman, atau kedai komersial), dan berapa anggaran bajet anda?"
-            )
-        else:
-            return (
-                f"Wonderful{name_str}! 😊 Could you let me know which area you are looking in (e.g. Bentong, Raub, or Karak), "
-                f"what type of property you prefer (agricultural land/durian farm, residential home, or commercial shop), and your target budget range?"
-            )
+    """The next single intake question. Never the whole list in one bubble."""
+    from app.services.qualification_questions import next_qualification_question
+
+    collected = {"name": customer_name} if customer_name else {}
+    _key, text = next_qualification_question(role, collected, language)
+    return text or ""
 
 
 def get_multilingual_out_of_scope_redirect(language: str, customer_name: str = None) -> str:

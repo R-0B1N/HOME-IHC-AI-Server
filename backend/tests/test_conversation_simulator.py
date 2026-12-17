@@ -14,6 +14,8 @@ from app.services.conversation_simulator import (
     SimulatorRefused,
     load_scenario,
     run_scenario,
+    simulated_contact_name,
+    simulated_phone,
     simulator_enabled,
 )
 
@@ -31,6 +33,12 @@ class SimulatorGateTests(unittest.TestCase):
         with patch.dict(os.environ, {"ENVIRONMENT": "staging"}):
             os.environ.pop("SIMULATOR_ENABLED", None)
             self.assertTrue(simulator_enabled())
+
+    def test_identity_format_is_obviously_reserved(self):
+        self.assertEqual(simulated_phone(1), "+60000000001")
+        self.assertEqual(simulated_phone(1000), "+60000000000")
+        self.assertEqual(simulated_contact_name("buyer", 1), "SIMULATED buyer 001")
+        self.assertTrue(simulated_contact_name("SIMULATED buyer", 12).startswith("SIMULATED "))
 
     def test_refuses_a_real_conversation_id(self):
         with patch.dict(os.environ, {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "1"}):
@@ -74,7 +82,9 @@ class SimulatorPauseTests(unittest.TestCase):
             os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
             report = run_scenario(short, redis_client=MemoryRedis())
         self.assertGreaterEqual(report["conversation_id"], 8000000)
-        self.assertTrue(str(report["phone"]).startswith("+60000"))
+        self.assertRegex(report["phone"], r"^\+60000000\d{3}$")
+        self.assertTrue(report["contact_name"].startswith("SIMULATED "))
+        self.assertRegex(report["contact_name"], r"^SIMULATED .+ \d{3}$")
         self.assertEqual(report["turns"][0]["outcome"], "human_outgoing")
         self.assertIn("pause_set", report["turns"][0]["events"])
         self.assertEqual(report["turns"][1]["outcome"], "skipped_paused")

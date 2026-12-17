@@ -107,14 +107,37 @@ def apply_recipient_policy(recipients: List[Dict[str, str]]) -> List[Dict[str, s
     return [{"phone": phone, "name": "staging-override"} for phone in override]
 
 
+def phones_to_alert(original_phones: List[str]) -> List[str]:
+    """
+    Destinations for one handover fan-out.
+
+    On staging, ADMIN_ALERT_RECIPIENTS_OVERRIDE replaces the whole list, so a
+    matched specialist and the admin copies are not texted.
+    """
+    override = staging_override_numbers()
+    if override is not None:
+        return list(override)
+    seen = []
+    for phone in original_phones or []:
+        number = str(phone or "").strip()
+        if number and number not in seen:
+            seen.append(number)
+    return seen
+
+
 def send_admin_alert(send_func: Callable[..., Any], **kwargs) -> Any:
     """
     Send one handover/admin template, or log it when staging dry-run is on.
 
-    The log line has the masked recipient only. Template body and parameters
-    are not logged.
+    When a staging override is set, a number that is not on that list is not
+    sent. The log line has the masked recipient only. Template body and
+    parameters are not logged.
     """
-    phone = kwargs.get("to_phone") or ""
+    phone = str(kwargs.get("to_phone") or "")
+    override = staging_override_numbers()
+    if override is not None and phone not in override:
+        logger.info("admin_alert_skipped_not_override recipient=%s", mask_recipient(phone))
+        return {"skipped": "not_override_recipient"}
     if alerts_dry_run():
         logger.info("admin_alert_dry_run recipient=%s", mask_recipient(phone))
         return {"dry_run": True, "messages": [{"id": "dry-run"}]}

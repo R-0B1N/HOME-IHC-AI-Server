@@ -99,6 +99,17 @@ class MemoryRedis:
         return len(self.lists.get(key, []))
 
 
+def simulated_phone(seed: int) -> str:
+    """Reserved test numbers: +60000000 plus exactly three digits."""
+    return f"+60000000{seed % 1000:03d}"
+
+
+def simulated_contact_name(label: str, seed: int) -> str:
+    """Dashboard-obvious name. Always starts with SIMULATED."""
+    cleaned = " ".join(str(label or "lead").replace("SIMULATED", "").split()).strip() or "lead"
+    return f"SIMULATED {cleaned} {seed % 1000:03d}"
+
+
 def _synthetic_identity(scenario: Dict[str, Any]) -> Dict[str, Any]:
     requested = scenario.get("conversation_id")
     if requested is not None and int(requested) < MIN_CONVERSATION_ID:
@@ -106,12 +117,12 @@ def _synthetic_identity(scenario: Dict[str, Any]) -> Dict[str, Any]:
             f"Refusing conversation id {requested}. Simulator ids start at {MIN_CONVERSATION_ID}."
         )
     conversation_id = int(requested) if requested is not None else MIN_CONVERSATION_ID + (uuid.uuid4().int % 100000)
-    suffix = f"{uuid.uuid4().int % 1000000:06d}"
-    phone = f"+60000{suffix}"
+    seed = uuid.uuid4().int % 1000
+    label = scenario.get("name") or scenario.get("contact_name") or "lead"
     return {
         "conversation_id": conversation_id,
-        "phone": phone,
-        "name": scenario.get("contact_name") or "Synthetic Customer",
+        "phone": simulated_phone(seed),
+        "name": simulated_contact_name(label, seed),
     }
 
 
@@ -157,7 +168,7 @@ def _markdown(report: Dict[str, Any]) -> str:
     lines = [
         f"# {report.get('name') or 'scenario'}",
         "",
-        f"Conversation {report.get('conversation_id')} · {report.get('phone')}",
+        f"Conversation {report.get('conversation_id')} · {report.get('contact_name')} · {report.get('phone')}",
         "",
     ]
     for turn in report.get("turns") or []:
@@ -292,6 +303,7 @@ def run_scenario(
         "name": (scenario or {}).get("name") or "scenario",
         "conversation_id": identity["conversation_id"],
         "phone": identity["phone"],
+        "contact_name": identity["name"],
         "celery_jobs_suppressed": len(scheduled),
         "turns": report_turns,
     }

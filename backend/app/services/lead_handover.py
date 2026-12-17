@@ -986,6 +986,24 @@ class LeadHandoverService:
                         })
                 max_score = winner["score"]
 
+            from app.services.alert_safety import staging_override_numbers as _override_numbers
+
+            # WhatsApp alerts use the override list alone. Assignment below
+            # still uses the matched specialist.
+            assignment_targets = list(routed_targets)
+            _override = _override_numbers()
+            if _override is not None:
+                routed_targets = [
+                    {
+                        "phone": phone,
+                        "name": "staging-override",
+                        "score": 0,
+                        "remark": "staging recipient override",
+                        "agent": None,
+                        "is_primary": False,
+                    }
+                    for phone in _override
+                ]
             dispatched_phones = []
             delivery_details = {}
             for target in routed_targets:
@@ -1087,8 +1105,8 @@ class LeadHandoverService:
                     }
 
             primary_target = next(
-                (t for t in routed_targets if t.get("is_primary")),
-                (routed_targets[0] if routed_targets else None)
+                (t for t in assignment_targets if t.get("is_primary")),
+                (assignment_targets[0] if assignment_targets else None)
             )
 
             # 2. Attach primary contact card only to a real E.164. cw: ids never become Graph `to`.
