@@ -1907,7 +1907,7 @@ class ConversationQueueProcessor:
             labels_to_apply.append(role)
         else:
             label_intent = public_intent_label(intent)
-            if label_intent in ["buyer", "seller", "tenant", "agent", "bank valuer"]:
+            if label_intent in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
                 labels_to_apply.append(label_intent)
 
             if photo_no_match or keep_photo_handover_labels or handover_initiated:

@@ -533,7 +533,15 @@ class LeadHandoverService:
                 "primary_agent_phone": "",
             }
         admin_list = self.get_admin_recipients(db=db, untagged_only=untagged_only)
-        if additional_recipients:
+        from app.services.alert_safety import apply_recipient_policy, handover_fallback_recipient
+
+        # No specialist matched. Unset HANDOVER_FALLBACK_RECIPIENT keeps today's
+        # admin list (Irene first, then the other admin numbers). A set value
+        # replaces that list. Staging override still wins inside apply_recipient_policy.
+        fallback = handover_fallback_recipient()
+        if fallback:
+            admin_list = apply_recipient_policy([{"phone": fallback, "name": "handover fallback"}])
+        if additional_recipients and not fallback:
             admin_list = _append_unique_recipients(admin_list, additional_recipients)
         if customer_told_unit_check:
             promise_line = (

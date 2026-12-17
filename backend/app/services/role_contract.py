@@ -128,6 +128,23 @@ _EXPLICIT_BUY = re.compile(
     re.IGNORECASE,
 )
 
+_EXPLICIT_LANDLORD = re.compile(
+    r"("
+    r"\b(?:rent|lease) out\b"
+    r"|\bto let (?:my|our|the)\b"
+    r"|\bsewakan\b"
+    r"|\bnak sewa(?:kan)? keluar\b"
+    r"|出租我"
+    r"|我要出租"
+    r")",
+    re.IGNORECASE,
+)
+
+_LANDLORD_RENT = re.compile(
+    r"(?:expected rent|rent(?:al)? (?:is|of)|sewa sebulan|每月租金|预期租金)",
+    re.IGNORECASE,
+)
+
 _EXPLICIT_RENTER = re.compile(
     r"("
     r"\bi (?:want|wish|would like|wanna) to rent\b"
@@ -269,6 +286,21 @@ def is_explicit_buy(text: str) -> bool:
     return bool(_EXPLICIT_BUY.search(_clean(text)))
 
 
+def is_explicit_landlord(text: str) -> bool:
+    """The customer is offering their own place for rent. 'I want to rent a shop' is not this."""
+    raw = _clean(text)
+    if not raw or re.search(r"\bsell\b|\bjual\b|出售", raw, re.IGNORECASE):
+        return False
+    return bool(_EXPLICIT_LANDLORD.search(raw))
+
+
+def own_landlord_rent(text: str) -> Optional[str]:
+    """Rent the owner expects to receive. A tenant's 'how much is the rent?' is not this."""
+    if is_listing_question(text) and not _LANDLORD_RENT.search(_clean(text)):
+        return None
+    return _money_near(text, _LANDLORD_RENT)
+
+
 def is_explicit_renter(text: str) -> bool:
     """The customer wants to rent a place. 'Is it for rent?' is a listing question."""
     raw = _clean(text)
@@ -364,12 +396,17 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
     raw = _clean(text)
     title = is_title_document(document_extract)
     seller = title or is_explicit_seller_statement(raw)
+    landlord = is_explicit_landlord(raw)
+    if landlord:
+        seller = False
     buyer = is_explicit_buy(raw)
     renter = is_explicit_renter(raw)
     listing = is_listing_question(raw)
 
     if seller and not (listing and not is_explicit_seller_statement(raw)):
         role = "seller"
+    elif landlord and not seller:
+        role = "landlord"
     elif buyer and not seller:
         role = "buyer"
     elif renter and not seller and not buyer:
@@ -384,6 +421,8 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
     # Seller evidence wins over a listing question only when the offer is explicit.
     if seller:
         role = "seller"
+    elif landlord:
+        role = "landlord"
     elif buyer:
         role = "buyer"
     elif renter:
@@ -399,6 +438,7 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
         "towns": towns,
         "property_type": stated_type(raw),
         "asking_price": own_asking_price(raw) if role == "seller" else None,
+        "expected_rent": own_landlord_rent(raw) if role == "landlord" else None,
         "buyer_budget": own_buyer_budget(raw) if role == "buyer" else None,
         "rent_budget": own_rent_budget(raw) if role == "renter" else None,
         "listing_question": listing and role != "seller",
@@ -459,6 +499,15 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
         track = session.setdefault("seller_track", {})
         track["status"] = "active"
         session["current_agent"] = "SELLER"
+    elif role == "landlord":
+        collected["customer_category"] = "landlord"
+        session["current_agent"] = "LANDLORD"
+        session.setdefault("landlord_track", {})["status"] = "active"
+        if assessment.get("expected_rent"):
+            collected["expected_rent"] = assessment["expected_rent"]
+            collected["expected_rent_grounded"] = True
+        if not earned:
+            _clear_unearned_seller(session, collected)
     elif role == "buyer":
         collected["customer_category"] = "buyer"
         session.setdefault("buyer_track", {})["status"] = "active"
@@ -572,23 +621,23 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
     collected = collected or {}
     if role_clean in {"ambiguous", "none", ""}:
         return False
+    # Property details, from the signed Seller workflow, are a property type
+    # plus a location. A seller handover also needs their asking price.
+    # A landlord handover also needs the rent they expect. Intent alone does not.
     town = grounded_town(collected, text)
     ptype = grounded_type(collected, text)
-    if role_clean in {"seller", "owner"}:
-        from app.services.phase0_flags import seller_early_handover_enabled
-
-        # Open question for Nick. Default off, so type + location + price stays.
-        if seller_early_handover_enabled():
-            if collected.get("seller_evidence") != "explicit" and not is_explicit_seller_statement(text):
-                return False
-            has_price = bool(collected.get("asking_price_grounded") or own_asking_price(text))
-            return bool(ptype) and (bool(town) or has_price)
     if not town or not ptype:
         return False
     if role_clean in {"seller", "owner"}:
         if collected.get("seller_evidence") != "explicit" and not is_explicit_seller_statement(text):
             return False
         return bool(collected.get("asking_price_grounded") or own_asking_price(text))
+    if role_clean == "landlord":
+        return bool(
+            collected.get("expected_rent_grounded")
+            or collected.get("rent_budget_grounded")
+            or own_landlord_rent(text)
+        )
     if role_clean == "buyer":
         return bool(collected.get("buyer_budget_grounded") or own_buyer_budget(text))
     if role_clean in {"renter", "tenant"}:

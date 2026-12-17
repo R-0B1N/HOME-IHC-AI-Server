@@ -230,7 +230,21 @@ def next_qualification_question(
             continue
         if step["met"](collected):
             continue
-        return step["key"], _with_name(_line(language, step["en"], step["ms"], step["zh"]), collected)
+        from app.services.canned_lines import line
+
+        role_key = (role or "buyer").strip().lower()
+        if role_key in {"seller", "owner"}:
+            role_key = "seller"
+        elif role_key in {"agent", "broker"}:
+            role_key = "agent"
+        elif role_key not in {"landlord", "buyer"}:
+            role_key = "buyer"
+        text = line(
+            f"intake.{role_key}.{step['key']}",
+            language,
+            _line(language, step["en"], step["ms"], step["zh"]),
+        )
+        return step["key"], _with_name(text or "", collected)
     return None, None
 
 

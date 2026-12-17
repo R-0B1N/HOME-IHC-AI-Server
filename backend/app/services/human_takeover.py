@@ -49,6 +49,18 @@ PAUSE_NOTE = (
 RESUME_NOTE = "AI replies resumed for this conversation."
 
 
+def pause_note_text(language: str = "en") -> str:
+    from app.services.canned_lines import line
+
+    return line("staff.pause_note", language, PAUSE_NOTE) or PAUSE_NOTE
+
+
+def resume_note_text(language: str = "en") -> str:
+    from app.services.canned_lines import line
+
+    return line("staff.resume_note", language, RESUME_NOTE) or RESUME_NOTE
+
+
 def _conversation_id(payload: Dict[str, Any]) -> Optional[int]:
     conversation = payload.get("conversation") if isinstance(payload.get("conversation"), dict) else {}
     raw = conversation.get("id") or payload.get("conversation_id")
@@ -262,7 +274,7 @@ def note_pause_once(redis_client, conversation_id: int, note_fn: Optional[Callab
     if not first:
         return False
     try:
-        note_fn(conversation_id, PAUSE_NOTE)
+        note_fn(conversation_id, pause_note_text())
         return True
     except Exception as exc:
         logger.warning("Could not post pause note conv=%s: %s", conversation_id, exc)

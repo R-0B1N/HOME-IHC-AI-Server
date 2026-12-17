@@ -107,6 +107,16 @@ def apply_recipient_policy(recipients: List[Dict[str, str]]) -> List[Dict[str, s
     return [{"phone": phone, "name": "staging-override"} for phone in override]
 
 
+def handover_fallback_recipient() -> Optional[str]:
+    """
+    Number used when no specialist matches area and tags.
+
+    Unset means the current admin-alert list. This does not name a person in code.
+    """
+    raw = os.getenv("HANDOVER_FALLBACK_RECIPIENT", "").strip()
+    return raw or None
+
+
 def phones_to_alert(original_phones: List[str]) -> List[str]:
     """
     Destinations for one handover fan-out.

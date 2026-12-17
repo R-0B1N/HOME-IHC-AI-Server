@@ -175,16 +175,15 @@ def premature_seller_hot_lead(
     role_clean = str(role or collected.get("customer_category") or "").strip().lower()
     if role_clean not in {"seller", "owner", "landlord"}:
         return False
-    from app.services.phase0_flags import seller_early_handover_enabled
-    from app.services.role_contract import grounded_town, grounded_type, own_asking_price
+    from app.services.role_contract import grounded_town, grounded_type, own_landlord_rent
 
-    # Landlord timing stays as it is. Seller early handover is an open question
-    # and stays off unless SELLER_EARLY_HANDOVER_ENABLED is set.
-    if seller_early_handover_enabled() and role_clean in {"seller", "owner"}:
-        has_type = bool(grounded_type(collected, raw_text or ""))
-        has_town = bool(grounded_town(collected, raw_text or ""))
-        has_price = _has_real_asking_price(collected) or bool(own_asking_price(raw_text or ""))
-        if has_type and (has_town or has_price):
+    # A landlord who already stated type, location, and expected rent may hand over.
+    if role_clean == "landlord":
+        if (
+            grounded_type(collected, raw_text or "")
+            and grounded_town(collected, raw_text or "")
+            and (own_landlord_rent(raw_text or "") or collected.get("expected_rent_grounded"))
+        ):
             return False
     if is_explicit_handover_request(raw_text or ""):
         return False
@@ -907,7 +906,9 @@ def customer_sign_reply(
     normal listing answer on the same line as the photo acknowledgement.
     """
     del model_reply
-    base = _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"])
+    from app.services.canned_lines import line
+
+    base = line("photo.ack_handover", language or "en", _SIGN_FOLLOWUP.get(language or "en", _SIGN_FOLLOWUP["en"]))
     extra = _sign_question_note(language or "en", own_words or "")
     photo = f"{base} {extra}".strip() if extra else base
     if listing_reply and separate_customer_question(own_words):
