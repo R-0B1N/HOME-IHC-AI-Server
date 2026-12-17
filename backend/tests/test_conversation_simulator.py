@@ -3,22 +3,25 @@
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from app.services.conversation_simulator import (
+    EMPTY_HANDOVER,
     MemoryRedis,
     SimulatorInputError,
     SimulatorRefused,
+    handover_report,
     load_scenario,
     run_scenario,
     simulated_contact_name,
     simulated_phone,
     simulator_enabled,
 )
+from app.services.lead_handover import AgentSpecializationScorer, LeadHandoverService
 
 SCENARIOS = os.path.join(backend_dir, "scenarios")
 
@@ -199,6 +202,104 @@ class SimulatorContinuationTests(unittest.TestCase):
             capture_events.reset(token)
         self.assertEqual(skipped.get("skipped"), "not_override_recipient")
         self.assertEqual(events, [{"kind": "admin_alert", "recipient": "…•1818"}])
+
+
+def _handover_service(agents, templates, notes):
+    return LeadHandoverService(
+        scorer=AgentSpecializationScorer(),
+        get_active_agents_func=lambda: agents,
+        send_template_func=lambda **kwargs: templates.append(kwargs.get("to_phone")) or {"messages": [{"id": "wamid.1"}]},
+        send_contact_func=lambda **kwargs: None,
+        send_private_note_func=lambda conversation_id, text: notes.append(text),
+        apply_label_func=lambda *args, **kwargs: None,
+        set_priority_func=lambda *args, **kwargs: None,
+        update_status_func=lambda *args, **kwargs: None,
+        get_or_create_contact_func=lambda *args, **kwargs: 1,
+        create_conversation_func=lambda *args, **kwargs: 2,
+        get_agent_id_func=lambda email: 77,
+        assign_agent_func=lambda conversation_id, agent_id: True,
+        session_factory=lambda: MagicMock(),
+        default_fallback_admins=["+601165144931"],
+    )
+
+
+class SimulatorHandoverTests(unittest.TestCase):
+    def test_every_turn_includes_an_empty_handover_when_none_fired(self):
+        store = MemoryRedis()
+        env = {
+            "ENVIRONMENT": "staging",
+            "SIMULATOR_ENABLED": "1",
+            "STAGING_INBOX_ID": "4",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            report = run_scenario(
+                {"name": "quiet", "turns": [{"role": "advance_minutes", "minutes": 1}]},
+                redis_client=store,
+            )
+        self.assertEqual(report["turns"][0]["handover"], EMPTY_HANDOVER)
+
+    def test_matched_specialist_below_threshold_and_irene_agent(self):
+        specialist = {
+            "name": "Sale Agent",
+            "phone_number": "+60120000077",
+            "email": "sale.agent@example.com",
+            "assigned_locations": ["Bentong"],
+            "assigned_property_types": ["Land / Agriculture"],
+        }
+        notes = []
+        service = _handover_service([specialist], [], notes)
+        matched = service.dispatch(
+            conversation_id=9100101,
+            customer_name="SIMULATED seller 001",
+            customer_phone="+60000000001",
+            intent="SELLER",
+            location="Bentong",
+            property_type="Land / Agriculture",
+            budget="RM 600,000",
+            conversation_summary="Seller in Bentong.",
+        )
+        view = handover_report(matched, notes[-1])
+        self.assertTrue(view["fired"])
+        self.assertEqual(view["assignee"], "Sale Agent")
+        self.assertIsNone(view["routing_reason"])
+        self.assertIn("Sale Agent", view["private_note"])
+        self.assertEqual(notes[-1], view["private_note"])
+
+        notes.clear()
+        missed = _handover_service([], [], notes).dispatch(
+            conversation_id=9100102,
+            customer_name="SIMULATED seller 002",
+            customer_phone="+60000000002",
+            intent="BUYER",
+            location="Bentong",
+            property_type="Land / Agriculture",
+            budget="RM 800,000",
+            conversation_summary="No specialist covers this.",
+        )
+        missed_view = handover_report(missed, notes[-1])
+        self.assertTrue(missed_view["fired"])
+        self.assertIsNone(missed_view["assignee"])
+        self.assertEqual(missed_view["routing_reason"], "below_threshold")
+        self.assertEqual(missed_view["private_note"], notes[-1])
+        self.assertIn("below_threshold", missed_view["private_note"])
+
+        notes.clear()
+        irene = _handover_service([], [], notes).dispatch(
+            conversation_id=9100103,
+            customer_name="SIMULATED agent 003",
+            customer_phone="+60000000003",
+            intent="AGENT",
+            location="Bentong",
+            property_type="Land / Agriculture",
+            budget="RM 500,000",
+            conversation_summary="Co-broke enquiry.",
+        )
+        irene_view = handover_report(irene, notes[-1])
+        self.assertTrue(irene_view["fired"])
+        self.assertEqual(irene_view["routing_reason"], "irene_agent")
+        self.assertIn("Irene", irene_view["assignee"])
+        self.assertIn("Irene", irene_view["private_note"])
 
 
 class SimulatorAuthTests(unittest.TestCase):
