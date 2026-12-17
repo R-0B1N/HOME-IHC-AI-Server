@@ -1,0 +1,8 @@
+name: conv463-like
+contact_name: Synthetic Customer
+# Synthetic business-card OCR. Not a real person or number.
+turns:
+  - role: customer
+    text: "I want to lease about 300 acres of agricultural land for a plantation, 10 to 30 years."
+    images: 1
+    vision_text: "Example Person. Director. person@example.com. Tel 012-000 0000. Example Sdn Bhd."

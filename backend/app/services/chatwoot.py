@@ -138,6 +138,12 @@ def rewrite_chatwoot_attachment_url(data_url: str) -> str:
     return rewritten
 
 
+def _simulator_capture(kind, **fields):
+    from app.services.outbound_capture import record
+
+    return record(kind, **fields)
+
+
 def fetch_chatwoot_attachment(
     url: str,
     timeout: int = 30,
@@ -152,6 +158,11 @@ def fetch_chatwoot_attachment(
     Active Storage redirect cannot bounce back to the public inbox host. The
     api_access_token header is sent only to the internal Chatwoot host.
     """
+    from app.services.outbound_capture import simulated_image
+
+    simulated = simulated_image(url)
+    if simulated is not None:
+        return simulated
     if not url:
         raise requests.RequestException("missing attachment url")
 
@@ -239,6 +250,9 @@ def send_message(conversation_id: int, content: str):
     Sends a message back to the Chatwoot conversation.
     In staging, guards against dispatching public messages to production inboxes.
     """
+    captured = _simulator_capture("customer_message", conversation_id=conversation_id, content=content)
+    if captured:
+        return captured
     if is_outbound_blocked(conversation_id):
         logger.info("outbound blocked; public message not posted conversation_id=%s", conversation_id)
         return {"skipped": "outbound_blocked"}
@@ -300,6 +314,9 @@ def send_private_note(conversation_id: int, content: str):
     """
     Sends an internal private note to the Chatwoot conversation (visible to agents, not customer).
     """
+    captured = _simulator_capture("private_note", conversation_id=conversation_id, content=content)
+    if captured:
+        return captured
     url = f"{CHATWOOT_BASE_URL}/api/v1/accounts/{CHATWOOT_ACCOUNT_ID}/conversations/{conversation_id}/messages"
     headers = {
         "api_access_token": CHATWOOT_API_TOKEN,
@@ -308,7 +325,8 @@ def send_private_note(conversation_id: int, content: str):
     payload = {
         "content": content,
         "message_type": "outgoing",
-        "private": True
+        "private": True,
+        "content_attributes": dict(IHC_BACKEND_SOURCE),
     }
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=10)
@@ -480,6 +498,9 @@ def send_chatwoot_image_attachment(conversation_id: int, image_url: str, caption
     Downloads image from URL, converts WebP/other formats to standard JPEG via Pillow,
     and uploads as a clean image attachment to the Chatwoot conversation.
     """
+    captured = _simulator_capture("listing_image", conversation_id=conversation_id, image_url=image_url)
+    if captured:
+        return captured
     if not conversation_id or not image_url:
         return None
         
@@ -620,6 +641,15 @@ def send_whatsapp_template(
     than the inbox's phone number.
     Supports optional document or text header components.
     """
+    from app.services.alert_safety import mask_recipient
+
+    captured = _simulator_capture(
+        "whatsapp_template",
+        to_phone=mask_recipient(to_phone),
+        template_name=template_name,
+    )
+    if captured:
+        return captured
     global _LAST_WHATSAPP_ERROR
     api_key, phone_number_id = resolve_whatsapp_phone_number_id(inbox_id, override_phone_number_id)
     
@@ -817,6 +847,9 @@ def apply_label(conversation_id: int, labels: list):
     """
     Applies multiple labels (e.g. ['buyer', 'hot']) to a conversation.
     """
+    captured = _simulator_capture("labels", conversation_id=conversation_id, labels=list(labels or []))
+    if captured:
+        return captured
     url = f"{CHATWOOT_BASE_URL}/api/v1/accounts/{CHATWOOT_ACCOUNT_ID}/conversations/{conversation_id}/labels"
     headers = {
         "api_access_token": CHATWOOT_API_TOKEN,
@@ -839,6 +872,9 @@ def set_priority(conversation_id: int, priority: str):
     Sets the priority of a conversation.
     priority should be one of: 'urgent', 'high', 'medium', 'low'
     """
+    captured = _simulator_capture("priority", conversation_id=conversation_id, priority=priority)
+    if captured:
+        return captured
     url = f"{CHATWOOT_BASE_URL}/api/v1/accounts/{CHATWOOT_ACCOUNT_ID}/conversations/{conversation_id}"
     headers = {
         "api_access_token": CHATWOOT_API_TOKEN,
@@ -891,6 +927,9 @@ def toggle_typing_status(conversation_id: int, status: str):
     Toggles the typing status in a Chatwoot conversation.
     status should be "on" or "off".
     """
+    captured = _simulator_capture("typing", conversation_id=conversation_id, status=status)
+    if captured:
+        return captured
     if not conversation_id or not CHATWOOT_BASE_URL:
         return
         
@@ -1053,6 +1092,9 @@ def assign_agent(conversation_id: int, agent_id: int):
     """
     Assigns an agent to a Chatwoot conversation.
     """
+    captured = _simulator_capture("assign", conversation_id=conversation_id, agent_id=agent_id)
+    if captured:
+        return captured
     url = f"{CHATWOOT_BASE_URL}/api/v1/accounts/{CHATWOOT_ACCOUNT_ID}/conversations/{conversation_id}/assignments"
     headers = {
         "api_access_token": CHATWOOT_API_TOKEN,
