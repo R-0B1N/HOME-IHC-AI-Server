@@ -179,6 +179,9 @@ async def chatwoot_webhook(request: Request):
 
     if event_name == "conversation_status_changed":
         from app.services.handover_lifecycle import handle_status_changed
+        from app.services.human_takeover import clear_pause_on_status
+
+        clear_pause_on_status(payload, redis_client)
         return handle_status_changed(payload)
 
     if event_name in ["conversation_created", "conversation_updated", "webwidget_triggered", "contact_created"]:
@@ -205,6 +208,17 @@ async def chatwoot_webhook(request: Request):
     content = (payload.get("content") or "").strip()
     conversation = payload.get("conversation", {})
     conversation_id = conversation.get("id")
+
+    if is_private and conversation_id and content.lower().startswith("/resume"):
+        from app.services.chatwoot import send_private_note
+        from app.services.human_takeover import RESUME_NOTE, clear_human_pause
+
+        clear_human_pause(redis_client, conversation_id)
+        try:
+            send_private_note(conversation_id, RESUME_NOTE)
+        except Exception as resume_err:
+            logger.warning("Could not confirm /resume conv=%s: %s", conversation_id, resume_err)
+        return {"status": "command_executed", "command": "/resume"}
 
     if is_private and conversation_id and (
         content.startswith("/acknowledgement") or 
@@ -652,10 +666,28 @@ async def chatwoot_webhook(request: Request):
             return {"status": "command_error", "error": str(cmd_err)}
 
     message_type = payload.get("message_type")
-    # message_type == "incoming" means incoming message from customer
+    # message_type == "incoming" means incoming message from customer.
+    # Outgoing rows are not queued. A human agent send or a phone-app echo
+    # pauses auto-replies. The bot's own sends do not.
     if message_type != "incoming" and message_type != 0:
-        logger.info(f"Ignoring webhook, not an incoming customer message (was {message_type})")
-        return {"status": "ignored", "reason": "not an incoming customer message"}
+        from app.services.human_takeover import handle_non_incoming_message
+
+        inbox_id = payload.get("inbox", {}).get("id") or payload.get("conversation", {}).get("inbox_id")
+        runtime_env = os.getenv("ENVIRONMENT", "production").lower()
+        staging_inbox_id = str(os.getenv("STAGING_INBOX_ID", "4"))
+        inbox_allowed = True
+        if runtime_env == "staging" and str(inbox_id) != staging_inbox_id:
+            inbox_allowed = False
+        elif runtime_env == "production" and str(inbox_id) == staging_inbox_id:
+            inbox_allowed = False
+        if not inbox_allowed:
+            logger.info(
+                "Ignoring outgoing webhook for the other environment (inbox_id=%s env=%s)",
+                inbox_id,
+                runtime_env,
+            )
+            return {"status": "skipped", "reason": "environment inbox isolation"}
+        return handle_non_incoming_message(payload, redis_client)
         
     # Master AI Toggle — if disabled, do NOT queue messages or trigger typing
     try:
