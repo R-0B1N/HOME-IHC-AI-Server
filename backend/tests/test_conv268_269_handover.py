@@ -105,8 +105,9 @@ class Conv268BudgetQualification(unittest.TestCase):
             self.assertIn(collected.get("customer_category"), {"renter", "tenant"}, text)
             self.assertTrue(collected.get("rent_budget_grounded"), text)
             self.assertIn("1,500", collected.get("rent_budget") or "", text)
-            self.assertEqual(result.get("handover_reason"), "qualified", text)
-            self.assertTrue(hot_lead_qualified(
+            self.assertNotEqual(result.get("handover_reason"), "qualified", text)
+            self.assertFalse(result.get("handover"), text)
+            self.assertFalse(hot_lead_qualified(
                 collected.get("customer_category"), collected, text
             ), text)
 

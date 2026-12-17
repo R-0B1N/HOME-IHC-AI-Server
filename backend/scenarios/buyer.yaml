@@ -1,0 +1,5 @@
+name: buyer
+contact_name: Synthetic Buyer
+turns:
+  - role: customer
+    text: "I want to buy agricultural land in Bentong. My budget is RM 500,000."

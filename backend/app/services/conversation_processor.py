@@ -144,6 +144,30 @@ def photo_admin_alert_skipped(alerted_at, handover_in_place, now=None) -> bool:
 
 
 _UNAVAILABLE_MESSAGE = "This message is unavailable."
+_UNAVAILABLE_MARKERS = (
+    "this message is unavailable.",
+    "message content unavailable",
+    "this message was deleted",
+)
+
+
+def unavailable_reason(message: Any) -> str:
+    """Short reason code. Never the message body."""
+    if not isinstance(message, dict):
+        return "unknown"
+    attrs = message.get("content_attributes") or {}
+    if isinstance(attrs, dict) and attrs.get("deleted"):
+        return "deleted"
+    if isinstance(attrs, dict) and attrs.get("is_unsupported"):
+        return "unsupported"
+    content = str(message.get("content") or "").strip().lower()
+    if content == "this message is unavailable.":
+        return "placeholder"
+    if "message content unavailable" in content:
+        return "content_unavailable"
+    if "this message was deleted" in content:
+        return "deleted_text"
+    return "unavailable"
 
 
 def message_is_unavailable(message: Any) -> bool:
@@ -151,9 +175,17 @@ def message_is_unavailable(message: Any) -> bool:
     if not isinstance(message, dict):
         return False
     attrs = message.get("content_attributes") or {}
-    if isinstance(attrs, dict) and attrs.get("is_unsupported"):
+    if isinstance(attrs, dict) and (attrs.get("is_unsupported") or attrs.get("deleted")):
         return True
-    return str(message.get("content") or "").strip() == _UNAVAILABLE_MESSAGE
+    content = str(message.get("content") or "").strip()
+    if not content:
+        return False
+    from app.services.phase0_flags import unavailable_placeholder_enabled
+
+    if not unavailable_placeholder_enabled():
+        return content == _UNAVAILABLE_MESSAGE
+    lowered = content.lower()
+    return any(marker in lowered for marker in _UNAVAILABLE_MARKERS)
 
 
 def customer_text_for_note(messages) -> str:
@@ -260,6 +292,24 @@ def _attachment_filename(attachment: Dict[str, Any]) -> str:
     data_url = str(attachment.get("data_url") or "")
     name = urllib.parse.urlsplit(data_url).path.rstrip("/").split("/")[-1]
     return urllib.parse.unquote(name) if name else ""
+
+
+def _batch_language(messages) -> str:
+    from app.services.system_prompts import detect_customer_language
+
+    text = " ".join(
+        str((item or {}).get("content") or "")
+        for item in (messages or [])
+        if isinstance(item, dict)
+    )
+    detected = detect_customer_language(text)
+    return detected if detected in {"en", "ms", "zh"} else "en"
+
+
+def _result_language(agent_result) -> str:
+    session = (agent_result or {}).get("updated_session") if isinstance(agent_result, dict) else None
+    language = session.get("language") if isinstance(session, dict) else None
+    return language if language in {"en", "ms", "zh"} else "en"
 
 
 class ConversationQueueProcessor:
@@ -478,6 +528,7 @@ class ConversationQueueProcessor:
             "bypass_ai is true",
             "empty aggregated input",
             "attachment download failed",
+            "human_takeover_pause",
         }:
             return True
         return False
@@ -609,6 +660,15 @@ class ConversationQueueProcessor:
 
         for msg_payload in messages:
             if message_is_unavailable(msg_payload):
+                from app.services.phase0_flags import unavailable_placeholder_enabled
+
+                if unavailable_placeholder_enabled():
+                    logger.info(
+                        "unavailable_message conv=%s message_id=%s reason=%s",
+                        conversation_id,
+                        msg_payload.get("id"),
+                        unavailable_reason(msg_payload),
+                    )
                 continue
             content = msg_payload.get("content", "")
             if content:
@@ -1084,13 +1144,17 @@ class ConversationQueueProcessor:
                         ):
                             prior_msgs = [m for m in prior_msgs if m is not last_non_priv]
 
+                    from app.services.human_takeover import history_label
+
                     history_lines = []
                     for msg in prior_msgs[-10:]:
                         if msg.get("private"):
                             continue
-                        m_type = msg.get("message_type")
-                        is_assistant = m_type in [1, "1", "outgoing", 3, "3", "template"]
-                        sender = "Assistant" if is_assistant else "User"
+                        if message_is_unavailable(msg):
+                            continue
+                        sender = history_label(msg)
+                        if not sender:
+                            continue
                         content = msg.get("content") or ""
                         if content.strip():
                             history_lines.append(f"{sender}: {content.strip()}")
@@ -1380,6 +1444,19 @@ class ConversationQueueProcessor:
                 # stays closed too.
                 reason = agent_result.get("handover_reason")
                 contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
+                if (
+                    not contract_ok
+                    and reason == "qualified"
+                    and str(intent).strip().lower() in {"renter", "tenant"}
+                    and isinstance(collected, dict)
+                    and collected.get("tenant_intake_handed_over")
+                ):
+                    # The persona records that this intake already handed over
+                    # before this recheck, so a later turn is not hot again.
+                    # That mark must not cancel the handover on this turn.
+                    without_mark = dict(collected)
+                    without_mark.pop("tenant_intake_handed_over", None)
+                    contract_ok = hot_lead_qualified(intent, without_mark, final_prompt_text)
                 out_of_scope = str(intent).strip().lower() in {"out_of_scope", "out_of_context"}
                 # A text follow-up while the photo handover is already active must
                 # not open another lead. The photo state itself stays on the session.
@@ -1702,6 +1779,27 @@ class ConversationQueueProcessor:
                 pass
             return
 
+        from app.services.human_takeover import human_pause_active, note_pause_once
+
+        if human_pause_active(self.redis_client, conversation_id):
+            logger.info("human pause active; public reply cancelled conv=%s", conversation_id)
+            try:
+                from app.services.chatwoot import send_private_note
+
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_result_language(agent_result),
+                )
+            except Exception:
+                logger.warning("human pause note failed conv=%s", conversation_id)
+            try:
+                toggle_typing_status(conversation_id, "off")
+            except Exception:
+                pass
+            return "paused"
+
         if not self._claim_public_reply(conversation_id):
             logger.info(
                 "Public reply already sent for conversation %s. Skipping duplicate send.",
@@ -1845,7 +1943,7 @@ class ConversationQueueProcessor:
             labels_to_apply.append(role)
         else:
             label_intent = public_intent_label(intent)
-            if label_intent in ["buyer", "seller", "tenant", "agent", "bank valuer"]:
+            if label_intent in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
                 labels_to_apply.append(label_intent)
 
             if photo_no_match or keep_photo_handover_labels or handover_initiated:
@@ -1953,6 +2051,27 @@ class ConversationQueueProcessor:
         messages = self.fetch_queued_messages(conversation_id)
         if not messages:
             return {"status": "skipped", "reason": "empty queue"}
+
+        from app.services.human_takeover import human_pause_active, note_pause_once
+
+        if human_pause_active(self.redis_client, conversation_id):
+            logger.info("human pause active before reply conv=%s", conversation_id)
+            try:
+                from app.services.chatwoot import send_private_note
+
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_batch_language(messages),
+                )
+            except Exception:
+                logger.warning("human pause note failed conv=%s", conversation_id)
+            try:
+                toggle_typing_status(conversation_id, "off")
+            except Exception:
+                pass
+            return {"status": "skipped", "reason": "human_takeover_pause"}
 
         # 4. Multimodal ingestion
         (
@@ -2184,14 +2303,39 @@ class ConversationQueueProcessor:
             display_name = session.get("collected_data", {}).get("name") or contact_name
             agent_mention = f"{assigned_agent_name} ({assigned_agent_phone})" if assigned_agent_phone else assigned_agent_name
             if assigned_agent_name.lower() not in (response_text or "").lower():
-                closing_note = (
-                    f"\n\nThank you, {display_name}! 😊 We have connected your request with our senior specialist "
-                    f"{agent_mention}, who will assist you directly."
-                )
+                from app.services.phase0_flags import signed_handover_wording_enabled
+
+                if signed_handover_wording_enabled():
+                    closing_note = (
+                        f"\n\nThank you, {display_name}. "
+                        f"The assigned agent ({agent_mention}) will contact you as soon as possible."
+                    )
+                else:
+                    closing_note = (
+                        f"\n\nThank you, {display_name}! 😊 We have connected your request with our senior specialist "
+                        f"{agent_mention}, who will assist you directly."
+                    )
                 response_text = (response_text or "").rstrip() + closing_note
 
-        # 10. Dispatch media, response text, and viewing forms
-        self.dispatch_media_and_response(
+        from app.services.photo_quality import apply_style_contract, guard_unbacked_photo_promise
+
+        turn_has_image = bool(combined_images) or "[photo shows:" in (turn_text or "").lower()
+        response_text = guard_unbacked_photo_promise(
+            response_text,
+            turn_has_image=turn_has_image,
+            handover_backed=bool(handover_initiated or photo_turn),
+            language=(session.get("language") or "en"),
+        )
+        response_text = apply_style_contract(
+            response_text,
+            first_contact=False,
+            preserve=bool(photo_turn and turn_has_image),
+        )
+
+        # 10. Dispatch media, response text, and viewing forms.
+        # Recheck the human pause here so a staff reply during the debounce
+        # or the model call cancels this public reply.
+        dispatch_result = self.dispatch_media_and_response(
             conversation_id=conversation_id,
             images_to_send=images_to_send,
             response_text=response_text,
@@ -2200,6 +2344,9 @@ class ConversationQueueProcessor:
             phone_number=phone_number,
             contact_name=contact_name,
         )
+        if dispatch_result == "paused":
+            self.acknowledge_fetched_batch()
+            return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
 
         # 11. State and priority persistence
         assignee_email = agent_result.get("assignee_email")
@@ -2226,6 +2373,7 @@ class ConversationQueueProcessor:
             low_signal_turn=bool(session.get("low_signal_turn")),
         )
 
+        self.acknowledge_fetched_batch()
         return {
             "status": "success",
             "conversation_id": conversation_id,

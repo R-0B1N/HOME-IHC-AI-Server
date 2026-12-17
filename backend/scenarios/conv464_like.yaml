@@ -1,0 +1,15 @@
+name: conv464-like
+contact_name: Synthetic Customer
+turns:
+  - role: customer
+    text: "Can help to selle my father's house at bentong?"
+  - role: customer
+    text: "Selling price: Estimated RM600,000. Double storey house in Bentong."
+  - role: agent
+    name: Staff
+    text: "Can you send a photo of the property?"
+  - role: agent
+    name: Staff
+    text: "Please contact the colleague we named in the office."
+  - role: customer
+    text: "sure"

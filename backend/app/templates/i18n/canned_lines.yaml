@@ -1,0 +1,256 @@
+# Fixed customer-facing lines. Chinese is Simplified.
+# MULTILANG_CANNED_ENABLED defaults off. While it is off, the Python strings stay in use.
+greeting:
+  menu:
+    en: "Good day{name}! 😊 I'm Irene Leong, a Senior Property Agent from ERA Realtor representing Home IHC.\n\nHere is my digital name card:\n{card}\n\nTo send you the most relevant information, may I know which category you belong to?\n🙋 Personal Buyer\n🤝 Property Agent / Broker\n🏡 Seller / Property Owner"
+    ms: "Selamat sejahtera{name}! 😊 Saya Irene Leong, Ejen Hartanah Kanan dari ERA Realtor mewakili Home IHC.\n\nIni adalah kad nama digital saya:\n{card}\n\nUntuk menghantar maklumat yang paling tepat kepada anda, boleh saya tahu anda dalam kategori mana?\n🙋 Pembeli Peribadi (Personal Buyer)\n🤝 Ejen Hartanah / Broker (Property Agent / Broker)\n🏡 Penjual / Pemilik Hartanah (Seller / Property Owner)"
+    zh: "您好{name}！😊 我是来自 ERA Realtor 的 Irene Leong，代表 Home IHC 为您服务。\n\n这是我的电子名片：\n{card}\n\n为了给您发送最精准的房产与地皮资料，请问您属于以下哪种类型呢？\n🙋 个人买家 (Personal Buyer)\n🤝 房产经纪 / 中介 (Property Agent / Broker)\n🏡 业主 / 卖家 (Seller / Property Owner)"
+photo:
+  ack_handover:
+    en: "Thanks for the image. I have referred it to our team for checking, and the assigned agent will follow up with you as soon as possible."
+    ms: "Terima kasih atas gambar tersebut. Saya telah merujuknya kepada pasukan kami untuk disemak, dan ejen yang ditugaskan akan membuat susulan dengan anda secepat mungkin."
+    zh: "谢谢您发来的图片。我已转交给我们的团队核实，负责的经纪会尽快与您跟进。"
+  ack_plain:
+    en: "Thanks, I can see the photo."
+    ms: "Terima kasih, saya nampak gambarnya."
+    zh: "谢谢，我看到您发来的图片了。"
+handover:
+  line:
+    en: "Thank you{name}! We have recorded your request{property}. The assigned agent will contact you as soon as possible."
+    ms: "Terima kasih{name}! Kami telah merekodkan permintaan anda{property}. Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
+    zh: "好的，感谢您{name}！我们已记录您的需求{property}。负责的经纪会尽快联系您。"
+intake:
+  buyer:
+    listing_link:
+      en: "Do you have a property link or screenshot to send?"
+      ms: "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?"
+      zh: "您有房产链接或截图可以发给我吗？"
+    location:
+      en: "Which area do you prefer? For example Bentong, Temerloh / Mentakab, or Raub."
+      ms: "Kawasan mana yang anda minati? Contohnya Bentong, Temerloh / Mentakab, atau Raub."
+      zh: "您想看哪个地区？例如文冬、淡马鲁 / 文德甲，或劳勿。"
+    property_type:
+      en: "What type of property are you looking for? Residential, commercial, industrial, or agricultural land."
+      ms: "Jenis hartanah apa yang anda cari? Kediaman, komersial, perindustrian, atau tanah pertanian."
+      zh: "您想找哪一类房产？住宅、商业、工业，还是农业地？"
+    budget:
+      en: "What is your budget?"
+      ms: "Berapakah bajet anda?"
+      zh: "您的预算是多少？"
+  tenant:
+    listing_link:
+      en: "Do you have a property link or screenshot to send?"
+      ms: "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?"
+      zh: "您有房产链接或截图可以发给我吗？"
+    location:
+      en: "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub."
+      ms: "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub."
+      zh: "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。"
+    property_type:
+      en: "What type of property are you looking for? Residential, commercial, or industrial."
+      ms: "Jenis hartanah apa yang anda cari? Kediaman, komersial, atau perindustrian."
+      zh: "您想找哪一类房产？住宅、商业，还是工业？"
+    confirm_property:
+      en: "Is this the property you are interested in?"
+      ms: "Adakah ini hartanah yang anda minati?"
+      zh: "这是您感兴趣的房产吗？"
+    renting_for:
+      en: "Are you enquiring for yourself, or for another person or company?"
+      ms: "Adakah anda bertanya untuk diri sendiri, atau untuk orang lain atau syarikat?"
+      zh: "您是为自己咨询，还是代表其他人或公司？"
+    tenancy_entity:
+      en: "Will the tenancy be under a personal name or a company name?"
+      ms: "Sewaan ini di bawah nama peribadi atau nama syarikat?"
+      zh: "租约是用个人名义，还是公司名义？"
+    tenancy_company:
+      en: "What company name should the tenancy be under?"
+      ms: "Nama syarikat apakah yang sewaan ini patut gunakan?"
+      zh: "请问租约要用哪一个公司名称？"
+    full_name:
+      en: "May I have the tenant's full name?"
+      ms: "Boleh saya dapatkan nama penuh penyewa?"
+      zh: "请问承租人的全名是？"
+    nationality:
+      en: "What is the tenant's nationality?"
+      ms: "Apakah kewarganegaraan penyewa?"
+      zh: "请问承租人的国籍是？"
+    occupation:
+      en: "What is the tenant's occupation or job title?"
+      ms: "Apakah pekerjaan atau jawatan penyewa?"
+      zh: "请问承租人的职业或职位是？"
+    employer:
+      en: "What is the tenant's company name, if any?"
+      ms: "Apakah nama syarikat penyewa, jika ada?"
+      zh: "如有，请问承租人的公司名称是？"
+    move_in:
+      en: "What is the intended move-in date?"
+      ms: "Bilakah tarikh masuk yang dimaksudkan?"
+      zh: "您预计什么时候入住？"
+    duration:
+      en: "How long do you intend to rent?"
+      ms: "Berapa lama anda berniat untuk menyewa?"
+      zh: "您打算租多久？"
+    pax:
+      en: "How many people will stay there?"
+      ms: "Berapa orang yang akan tinggal di situ?"
+      zh: "将有几位与您一起入住？"
+    monthly_budget:
+      en: "What is your monthly rental budget?"
+      ms: "Berapakah bajet sewa sebulan anda?"
+      zh: "您的每月租金预算是多少？"
+    residence_type:
+      en: "Which residential type do you want? For example a single-storey house, double-storey house, apartment, condominium, or bungalow land."
+      ms: "Jenis kediaman mana yang anda mahu? Contohnya rumah satu tingkat, rumah dua tingkat, apartmen, kondominium, atau tanah banglo."
+      zh: "您想要哪一种住宅？例如单层排屋、双层排屋、公寓、共管公寓，或别墅地。"
+    furnishing:
+      en: "Do you want it fully furnished, partially furnished, or unfurnished?"
+      ms: "Adakah anda mahu perabot penuh, separa, atau tanpa perabot?"
+      zh: "您希望全装修、部分装修，还是不带家具？"
+    purpose:
+      en: "Is this rental for your own use?"
+      ms: "Adakah sewaan ini untuk kegunaan sendiri?"
+      zh: "这份租约是您自用吗？"
+    company_card:
+      en: "May I have the company name card?"
+      ms: "Boleh saya dapatkan kad nama syarikat?"
+      zh: "请问可以发我您的公司名片吗？"
+    business_nature:
+      en: "What is the nature of the business?"
+      ms: "Apakah jenis perniagaan itu?"
+      zh: "您公司的业务性质是什么？"
+    contact_person:
+      en: "Who is the contact person?"
+      ms: "Siapakah orang yang boleh dihubungi?"
+      zh: "请问您的联系人是谁？"
+    commercial_type:
+      en: "Which commercial type do you want? For example a shoplot, office, retail lot, or commercial land."
+      ms: "Jenis komersial mana yang anda mahu? Contohnya kedai, pejabat, lot runcit, atau tanah komersial."
+      zh: "您想要哪一种商业房产？例如店屋、办公室、零售单位，或商业地。"
+    built_up:
+      en: "What built-up size do you need, approximately?"
+      ms: "Berapakah keluasan binaan yang anda perlukan, lebih kurang?"
+      zh: "您大约需要多大的建筑面积？"
+    business_purpose:
+      en: "What will the premises be used for?"
+      ms: "Untuk apa premis itu akan digunakan?"
+      zh: "这个单位将用来做什么？"
+    operations:
+      en: "What type of operations or storage do you need?"
+      ms: "Apakah jenis operasi atau penyimpanan yang anda perlukan?"
+      zh: "您需要哪一种作业或仓储？"
+    industrial_type:
+      en: "Which industrial type do you want? A factory, a warehouse, or industrial land."
+      ms: "Jenis perindustrian mana yang anda mahu? Kilang, gudang, atau tanah perindustrian."
+      zh: "您想要工厂、仓库，还是工业地？"
+    size:
+      en: "What land or built-up size do you need?"
+      ms: "Berapakah keluasan tanah atau binaan yang anda perlukan?"
+      zh: "您需要多大的土地或建筑面积？"
+    intended_use:
+      en: "Will it be for manufacturing, warehousing, storage, or logistics?"
+      ms: "Adakah ia untuk pembuatan, pergudangan, penyimpanan, atau logistik?"
+      zh: "您的用途是制造、仓储、存放，还是物流？"
+    land_type:
+      en: "Is the land industrial or commercial?"
+      ms: "Adakah tanah itu perindustrian atau komersial?"
+      zh: "您要的地是工业地还是商业地？"
+    land_size:
+      en: "What land size do you need?"
+      ms: "Berapakah keluasan tanah yang anda perlukan?"
+      zh: "您需要多大的土地？"
+    land_use:
+      en: "Will the land be for commercial use or industrial use?"
+      ms: "Adakah tanah itu untuk kegunaan komersial atau perindustrian?"
+      zh: "您这块地是商业用途还是工业用途？"
+    utilities:
+      en: "Which utilities do you need? For example TNB or solar electricity, or JBA water."
+      ms: "Utiliti apa yang anda perlukan? Contohnya elektrik TNB atau solar, atau air JBA."
+      zh: "您需要哪些公用设施？例如国能或太阳能电力，或水务局供水。"
+    lease_start:
+      en: "When should the lease start?"
+      ms: "Bilakah pajakan patut bermula?"
+      zh: "您希望租约什么时候开始？"
+    lease_duration:
+      en: "How long should the lease run?"
+      ms: "Berapa lama tempoh pajakan?"
+      zh: "您打算把租约签多久？"
+  seller:
+    name:
+      en: "May I have your full name?"
+      ms: "Boleh saya dapatkan nama penuh anda?"
+      zh: "请问您的全名是？"
+    owner_role:
+      en: "Are you the property owner, or are you representing the owner?"
+      ms: "Adakah anda pemilik hartanah, atau anda mewakili pemilik?"
+      zh: "您是业主本人，还是代表业主？"
+    property_type:
+      en: "Which land or property would you like to sell?"
+      ms: "Tanah atau hartanah mana yang anda ingin jual?"
+      zh: "您想出售哪一块地或哪一间房产？"
+    location:
+      en: "Where is the property located?"
+      ms: "Di manakah lokasi hartanah itu?"
+      zh: "房产位于哪里？"
+    asking_price:
+      en: "What is your expected selling price?"
+      ms: "Berapakah harga jualan yang anda jangkakan?"
+      zh: "您预期的售价是多少？"
+    timeline:
+      en: "What is your preferred selling timeline?"
+      ms: "Bilakah anda ingin menjual hartanah ini?"
+      zh: "您希望在什么时候出售？"
+  landlord:
+    name:
+      en: "May I have your full name?"
+      ms: "Boleh saya dapatkan nama penuh anda?"
+      zh: "请问您的全名是？"
+    owner_role:
+      en: "Are you the property owner, or are you representing the owner?"
+      ms: "Adakah anda pemilik hartanah, atau anda mewakili pemilik?"
+      zh: "您是业主本人，还是代表业主？"
+    property_type:
+      en: "Which property would you like to rent out?"
+      ms: "Hartanah mana yang anda ingin sewakan?"
+      zh: "您想出租哪一间房产？"
+    location:
+      en: "Where is the property located?"
+      ms: "Di manakah lokasi hartanah itu?"
+      zh: "房产位于哪里？"
+    asking_price:
+      en: "What rent do you expect per month?"
+      ms: "Berapakah sewa sebulan yang anda jangkakan?"
+      zh: "您预期的每月租金是多少？"
+    timeline:
+      en: "When is the property available to rent?"
+      ms: "Bilakah hartanah ini boleh disewa?"
+      zh: "房产什么时候可以出租？"
+  agent:
+    agency:
+      en: "What is your agency name?"
+      ms: "Apakah nama agensi anda?"
+      zh: "请问您的经纪公司名称是？"
+    agency_card:
+      en: "May I have your agency name card?"
+      ms: "Boleh saya dapatkan kad nama agensi anda?"
+      zh: "请问可以发我您的公司名片吗？"
+    client_location:
+      en: "Which area is your client looking in?"
+      ms: "Kawasan mana yang dicari oleh pelanggan anda?"
+      zh: "您的客户想看哪个地区？"
+    client_type:
+      en: "What type of property is your client looking for?"
+      ms: "Jenis hartanah apa yang dicari oleh pelanggan anda?"
+      zh: "您的客户想找哪一类房产？"
+    client_budget:
+      en: "What budget does your client have?"
+      ms: "Berapakah bajet pelanggan anda?"
+      zh: "您的客户预算是多少？"
+staff:
+  pause_note:
+    en: "AI replies are paused because a teammate sent a message in this chat. Post a private note /resume, or resolve and reopen the conversation, to let the bot reply again."
+    ms: "Balasan AI dijeda kerana rakan sepasukan telah menghantar mesej dalam perbualan ini. Hantar nota peribadi /resume, atau selesaikan dan buka semula perbualan, untuk membenarkan bot membalas."
+    zh: "AI 回复已暂停，因为同事已在此对话中发送了消息。发送私密备注 /resume，或将对话标记为已解决后重新打开，机器人就会继续回复。"
+  resume_note:
+    en: "AI replies resumed for this conversation."
+    ms: "Balasan AI untuk perbualan ini telah disambung semula."
+    zh: "此对话的 AI 回复已恢复。"

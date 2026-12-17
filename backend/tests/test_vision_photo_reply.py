@@ -26,7 +26,7 @@ from app.services.agent_logic import (
 )
 from app.services.conversation_processor import ConversationQueueProcessor
 from app.services.llm import (
-    PHOTO_VISION_MAX_TOKENS,
+    active_vision_max_tokens,
     append_photo_description,
     classify_turn_intent,
     describe_customer_photos,
@@ -120,7 +120,7 @@ class VisionPhotoReplyTests(unittest.TestCase):
             system = _system_text(messages)
             user = _user_content(messages)
             calls.append({"system": system, "user": user, "max_tokens": kwargs.get("max_tokens")})
-            if kwargs.get("max_tokens") == PHOTO_VISION_MAX_TOKENS and isinstance(user, list):
+            if kwargs.get("max_tokens") == active_vision_max_tokens() and isinstance(user, list):
                 if vision_error:
                     raise TimeoutError("vision timed out")
                 return _completion(VISION_TEXT)
@@ -206,7 +206,7 @@ class VisionPhotoReplyTests(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(len(sent), 1)
         reply = sent[0]
-        self.assertIn("Thanks for the photo! I'll check this unit with our team and update you here shortly.", reply)
+        self.assertIn("Thanks for the image. I have referred it to our team for checking, and the assigned agent will follow up with you as soon as possible.", reply)
         self.assertNotIn("Jalan Bilut", reply)
         self.assertNotIn("012-3456789", reply)
         self.assertNotIn("Hi ", reply)
@@ -217,7 +217,7 @@ class VisionPhotoReplyTests(unittest.TestCase):
         self.assertNotIn("share a link", lowered)
         self.assertNotIn("could you share", lowered)
 
-        vision_calls = [call for call in calls if call["max_tokens"] == PHOTO_VISION_MAX_TOKENS]
+        vision_calls = [call for call in calls if call["max_tokens"] == active_vision_max_tokens()]
         self.assertEqual(len(vision_calls), 1)
         self.assertEqual(len(_image_parts_from_call(vision_calls[0])), 1)
 
@@ -235,7 +235,7 @@ class VisionPhotoReplyTests(unittest.TestCase):
 
         reply_calls = [
             call for call in calls
-            if call["max_tokens"] != PHOTO_VISION_MAX_TOKENS and _image_parts_from_call(call)
+            if call["max_tokens"] != active_vision_max_tokens() and _image_parts_from_call(call)
         ]
         self.assertGreaterEqual(len(reply_calls), 1)
         reply_call = reply_calls[0]
@@ -269,7 +269,7 @@ class VisionPhotoReplyTests(unittest.TestCase):
 
         reply_calls = [
             call for call in calls
-            if call["max_tokens"] != PHOTO_VISION_MAX_TOKENS and _image_parts_from_call(call)
+            if call["max_tokens"] != active_vision_max_tokens() and _image_parts_from_call(call)
         ]
         self.assertGreaterEqual(len(reply_calls), 1)
 

@@ -239,7 +239,7 @@ class SignReplyAndPhotoTests(unittest.TestCase):
         self.assertNotIn("011-651", reply)
         self.assertNotIn("44931", reply)
         self.assertNotIn("call the number", reply.lower())
-        self.assertIn("thanks for the photo", reply.lower())
+        self.assertIn("thanks for the image", reply.lower())
         self.assertNotIn("home ihc line", reply.lower())
         self.assertEqual(result["images_to_send"], [])
         self.assertEqual(
@@ -422,7 +422,7 @@ class CaptionlessListingMatchTests(unittest.TestCase):
         self.assertNotIn("011-630", reply)
         self.assertNotIn("44931", reply)
         self.assertNotIn("call the number", reply.lower())
-        self.assertIn("thanks for the photo", reply.lower())
+        self.assertIn("thanks for the image", reply.lower())
         self.assertNotIn("home ihc line", reply.lower())
 
     def test_rent_enquiry_title_match_on_sale_only_listing_sends_nothing(self):
@@ -462,7 +462,7 @@ class CaptionlessListingMatchTests(unittest.TestCase):
                 generate=_SHOP_REPLY,
             )
         self.assertEqual(result["images_to_send"], [])
-        self.assertTrue(any("reason=category_mismatch" in line for line in logs.output))
+        self.assertTrue(any("reason=not_specific" in line for line in logs.output))
 
     def test_title_match_consistent_with_rent_sends_that_listings_images(self):
         note = f"[Customer sent a photo.] [Photo shows: FOR RENT {SHOP_TITLE}]"

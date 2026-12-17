@@ -1,0 +1,13 @@
+name: style-five-turns
+contact_name: Aina
+turns:
+  - role: customer
+    text: "Hi"
+  - role: customer
+    text: "I want to buy a house in Raub."
+  - role: customer
+    text: "Budget is about RM 400,000."
+  - role: customer
+    text: "Terrace house, please."
+  - role: customer
+    text: "What is the next step?"

@@ -76,7 +76,9 @@ _LISTING_QUESTION = re.compile(
     r"|\bhow much\b"
     r"|\bwhat(?:'s| is) the (?:price|rent)\b"
     r"|\bis it for (?:rent|sale)\b"
+    r"|\bis (?:the |this |that |it )?(?:house|property|land|unit|home)\b.{0,40}\bfor sale\b"
     r"|\bfor rent\s*\?"
+    r"|\bfor sale\s*\?"
     r"|\bberapa\b"
     r"|多少"
     r"|租金"
@@ -126,6 +128,23 @@ _EXPLICIT_BUY = re.compile(
     re.IGNORECASE,
 )
 
+_EXPLICIT_LANDLORD = re.compile(
+    r"("
+    r"\b(?:rent|lease) out\b"
+    r"|\bto let (?:my|our|the)\b"
+    r"|\bsewakan\b"
+    r"|\bnak sewa(?:kan)? keluar\b"
+    r"|出租我"
+    r"|我要出租"
+    r")",
+    re.IGNORECASE,
+)
+
+_LANDLORD_RENT = re.compile(
+    r"(?:expected rent|rent(?:al)? (?:is|of)|sewa sebulan|每月租金|预期租金)",
+    re.IGNORECASE,
+)
+
 _EXPLICIT_RENTER = re.compile(
     r"("
     r"\bi (?:want|wish|would like|wanna) to rent\b"
@@ -140,10 +159,22 @@ _EXPLICIT_RENTER = re.compile(
     re.IGNORECASE,
 )
 
+# Phase 0 seller phrases. Gated by SELLER_PHRASE_ENABLED so the older
+# first-person patterns stay the only match when the flag is off.
+_PHASE0_SELLER = re.compile(
+    r"("
+    r"\b(?:help|assist)(?:\s+\w+){0,4}\s+to\s+sell(?:e|ing)?\b"
+    r"|\bsell(?:e|ing)?\s+(?:my|our|his|her|their|the|this)\b"
+    r"|\bnak\s+jual\s+(?:rumah|tanah|hartanah)\b"
+    r")",
+    re.IGNORECASE,
+)
+
 _OWN_ASKING = re.compile(
     r"(?:"
     r"asking price"
-    r"|my (?:asking )?price"
+    r"|selling price"
+    r"|my (?:asking |selling )?price"
     r"|i(?:'m| am) asking"
     r"|expected (?:selling )?price"
     r"|harga jualan"
@@ -209,14 +240,38 @@ def is_listing_question(text: str) -> bool:
     return bool(_LISTING_QUESTION.search(_clean(text)))
 
 
+def _selling_price_offer(text: str) -> bool:
+    """'Selling price: RM …' is the customer's own price. 'What is the selling price?' is not."""
+    if not re.search(r"\bselling price\b", text or "", re.IGNORECASE):
+        return False
+    if "?" in text or "？" in text:
+        return False
+    if re.search(r"\b(?:what|how much|berapa|多少)\b", text or "", re.IGNORECASE):
+        return False
+    return True
+
+
+def _phase0_seller_phrase(text: str) -> bool:
+    from app.services.phase0_flags import seller_phrase_enabled
+
+    if not seller_phrase_enabled():
+        return False
+    if _PHASE0_SELLER.search(text or ""):
+        return True
+    return _selling_price_offer(text)
+
+
 def is_explicit_seller_statement(text: str) -> bool:
     """First-person offer or ownership. A question about someone else's listing is not this."""
     raw = _clean(text)
     if not raw:
         return False
-    if is_listing_question(raw) and not _EXPLICIT_SELLER.search(raw):
+    phase0 = _phase0_seller_phrase(raw)
+    if is_listing_question(raw) and not _EXPLICIT_SELLER.search(raw) and not phase0:
         return False
     if _EXPLICIT_SELLER.search(raw):
+        return True
+    if phase0 and not (is_listing_question(raw) and not _PHASE0_SELLER.search(raw)):
         return True
     # "出售" as an offer, not "这间店出售吗" / "is this for sale?"
     if "出售" in raw and not re.search(r"(这|那|你们|店).{0,8}出售吗|出售吗", raw):
@@ -229,6 +284,21 @@ def is_explicit_seller_statement(text: str) -> bool:
 
 def is_explicit_buy(text: str) -> bool:
     return bool(_EXPLICIT_BUY.search(_clean(text)))
+
+
+def is_explicit_landlord(text: str) -> bool:
+    """The customer is offering their own place for rent. 'I want to rent a shop' is not this."""
+    raw = _clean(text)
+    if not raw or re.search(r"\bsell\b|\bjual\b|出售", raw, re.IGNORECASE):
+        return False
+    return bool(_EXPLICIT_LANDLORD.search(raw))
+
+
+def own_landlord_rent(text: str) -> Optional[str]:
+    """Rent the owner expects to receive. A tenant's 'how much is the rent?' is not this."""
+    if is_listing_question(text) and not _LANDLORD_RENT.search(_clean(text)):
+        return None
+    return _money_near(text, _LANDLORD_RENT)
 
 
 def is_explicit_renter(text: str) -> bool:
@@ -326,12 +396,17 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
     raw = _clean(text)
     title = is_title_document(document_extract)
     seller = title or is_explicit_seller_statement(raw)
+    landlord = is_explicit_landlord(raw)
+    if landlord:
+        seller = False
     buyer = is_explicit_buy(raw)
     renter = is_explicit_renter(raw)
     listing = is_listing_question(raw)
 
     if seller and not (listing and not is_explicit_seller_statement(raw)):
         role = "seller"
+    elif landlord and not seller:
+        role = "landlord"
     elif buyer and not seller:
         role = "buyer"
     elif renter and not seller and not buyer:
@@ -346,6 +421,8 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
     # Seller evidence wins over a listing question only when the offer is explicit.
     if seller:
         role = "seller"
+    elif landlord:
+        role = "landlord"
     elif buyer:
         role = "buyer"
     elif renter:
@@ -361,6 +438,7 @@ def assess_turn(text: str, document_extract: Optional[dict] = None) -> Dict[str,
         "towns": towns,
         "property_type": stated_type(raw),
         "asking_price": own_asking_price(raw) if role == "seller" else None,
+        "expected_rent": own_landlord_rent(raw) if role == "landlord" else None,
         "buyer_budget": own_buyer_budget(raw) if role == "buyer" else None,
         "rent_budget": own_rent_budget(raw) if role == "renter" else None,
         "listing_question": listing and role != "seller",
@@ -421,6 +499,15 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
         track = session.setdefault("seller_track", {})
         track["status"] = "active"
         session["current_agent"] = "SELLER"
+    elif role == "landlord":
+        collected["customer_category"] = "landlord"
+        session["current_agent"] = "LANDLORD"
+        session.setdefault("landlord_track", {})["status"] = "active"
+        if assessment.get("expected_rent"):
+            collected["expected_rent"] = assessment["expected_rent"]
+            collected["expected_rent_grounded"] = True
+        if not earned:
+            _clear_unearned_seller(session, collected)
     elif role == "buyer":
         collected["customer_category"] = "buyer"
         session.setdefault("buyer_track", {})["status"] = "active"
@@ -534,6 +621,9 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
     collected = collected or {}
     if role_clean in {"ambiguous", "none", ""}:
         return False
+    # Property details, from the signed Seller workflow, are a property type
+    # plus a location. A seller handover also needs their asking price.
+    # A landlord handover also needs the rent they expect. Intent alone does not.
     town = grounded_town(collected, text)
     ptype = grounded_type(collected, text)
     if not town or not ptype:
@@ -542,10 +632,20 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
         if collected.get("seller_evidence") != "explicit" and not is_explicit_seller_statement(text):
             return False
         return bool(collected.get("asking_price_grounded") or own_asking_price(text))
+    if role_clean == "landlord":
+        return bool(
+            collected.get("expected_rent_grounded")
+            or collected.get("rent_budget_grounded")
+            or own_landlord_rent(text)
+        )
     if role_clean == "buyer":
         return bool(collected.get("buyer_budget_grounded") or own_buyer_budget(text))
     if role_clean in {"renter", "tenant"}:
-        return bool(collected.get("rent_budget_grounded") or own_rent_budget(text))
+        if collected.get("tenant_intake_handed_over"):
+            return False
+        from app.services.qualification_questions import tenant_intake_complete
+
+        return tenant_intake_complete(collected)
     return False
 
 
@@ -567,12 +667,41 @@ UNVERIFIED_REPLY_FALLBACK = (
 )
 
 
+_SIGNED_HANDOVER_KEEP = re.compile(
+    r"assigned agent will contact you as soon as possible"
+    r"|ejen yang ditugaskan akan menghubungi anda secepat mungkin"
+    r"|负责的经纪会尽快联系",
+    re.IGNORECASE,
+)
+_SANITIZE_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+")
+
+
 def sanitize_unverified_reply(text: str) -> str:
-    """Remove specialist-contact promises when nobody was actually assigned."""
+    """Remove specialist-contact promises when nobody was actually assigned.
+
+    The signed handover sentence is kept. The photo-turn guard still removes
+    it when no handover actually happened.
+    """
     if not text:
         return text
-    cleaned = _PROMISE_SENTENCE.sub("", text)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if not _SIGNED_HANDOVER_KEEP.search(text):
+        cleaned = _PROMISE_SENTENCE.sub("", text)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        if cleaned:
+            return cleaned
+        return UNVERIFIED_REPLY_FALLBACK
+    kept = []
+    for part in _SANITIZE_SENTENCE.split(text.strip()):
+        piece = part.strip()
+        if not piece:
+            continue
+        if _SIGNED_HANDOVER_KEEP.search(piece):
+            kept.append(piece)
+            continue
+        if _PROMISE_SENTENCE.search(piece):
+            continue
+        kept.append(piece)
+    cleaned = " ".join(kept).strip()
     if cleaned:
         return cleaned
     return UNVERIFIED_REPLY_FALLBACK

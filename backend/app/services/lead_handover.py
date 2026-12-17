@@ -370,19 +370,19 @@ class LeadHandoverService:
         adds every other active admin from crm_users (role == 'admin',
         is_active == True) and DEFAULT_FALLBACK_ADMIN_NUMBERS.
 
-        Photo no-match and 131026 pass untagged_only=True. That list is Irene,
-        the fallback numbers, then general-pool phones (active, approved,
-        untagged admins, not the AI Agent). It does not add every active admin.
-        Tagged admins are left out. Other callers leave the flag false.
+        Photo no-match and 131026 use this default list, the same one a
+        specialist no-match uses. untagged_only remains available for a caller
+        that still wants the general pool, and that flag is not the photo or
+        131026 path.
         """
-        irene_phone = "+601165144931"
-        recipients = [
-            {"phone": irene_phone, "name": "Irene Leong (Main Number)"}
-        ]
-        if untagged_only:
-            return self._untagged_pool_recipients(recipients, db)
+        from app.services.alert_safety import apply_recipient_policy, seed_alert_recipients
 
-        seen_phones = {"+601165144931", "601165144931", "01165144931"}
+        seeds = seed_alert_recipients(self.default_fallback_admins)
+        recipients = [seeds[0]]
+        if untagged_only:
+            return apply_recipient_policy(self._untagged_pool_recipients(recipients, db))
+
+        seen_phones = set(_phone_match_keys(seeds[0]["phone"]))
         
         if db is not None:
             try:
@@ -397,8 +397,8 @@ class LeadHandoverService:
                     norm_phone = raw_phone.replace(" ", "").replace("-", "")
                     if "123456789" in norm_phone or "0000000" in norm_phone:
                         continue
-                    if norm_phone not in seen_phones:
-                        seen_phones.add(norm_phone)
+                    if _phone_match_keys(raw_phone).isdisjoint(seen_phones):
+                        seen_phones.update(_phone_match_keys(raw_phone))
                         adm_name = (
                             getattr(adm, "full_name", None)
                             or getattr(adm, "username", "Admin")
@@ -407,13 +407,13 @@ class LeadHandoverService:
             except Exception as e:
                 logger.warning(f"Could not query active admin users from DB: {e}")
                 
-        for fallback_phone in self.default_fallback_admins:
-            norm_fb = fallback_phone.replace(" ", "").replace("-", "")
-            if norm_fb not in seen_phones:
-                seen_phones.add(norm_fb)
-                recipients.append({"phone": fallback_phone, "name": f"Admin ({fallback_phone})"})
-                
-        return recipients
+        for seed in seeds[1:]:
+            fallback_phone = seed["phone"]
+            if _phone_match_keys(fallback_phone).isdisjoint(seen_phones):
+                seen_phones.update(_phone_match_keys(fallback_phone))
+                recipients.append({"phone": fallback_phone, "name": seed["name"]})
+
+        return apply_recipient_policy(recipients)
 
     def _untagged_pool_recipients(
         self,
@@ -438,9 +438,11 @@ class LeadHandoverService:
                     {"phone": item["phone"], "name": item["name"]}
                     for item in notification_recipients(looked.get("users") or [])
                 ]
+        from app.services.alert_safety import seed_alert_recipients
+
         fallbacks = [
-            {"phone": phone, "name": f"Admin ({phone})"}
-            for phone in self.default_fallback_admins
+            {"phone": seed["phone"], "name": seed["name"]}
+            for seed in seed_alert_recipients(self.default_fallback_admins)[1:]
         ]
         merged = _append_unique_recipients(recipients, fallbacks)
         return _append_unique_recipients(merged, pool)
@@ -498,12 +500,11 @@ class LeadHandoverService:
 
         Recipients come from get_admin_recipients. The default is every
         active crm_users admin with a phone, then DEFAULT_FALLBACK_ADMIN_NUMBERS.
-        Photo no-match and 131026 pass untagged_only=True so the general pool
-        replaces that all-admin query. Irene Leong stays first
-        (+601165144931). No phone is invented here. The Chatwoot conversation
-        is not assigned to Irene or to a specialist; there is no
-        assign-to-admin path that would keep the customer reply from naming
-        someone.
+        Photo no-match and 131026 leave untagged_only false so they share
+        that list. Irene Leong stays first (+601165144931). No phone is
+        invented here. The Chatwoot conversation is not assigned to Irene
+        or to a specialist; there is no assign-to-admin path that would
+        keep the customer reply from naming someone.
         """
         if admin_alert_should_suppress(conversation_id, handover_active, alert_already_sent):
             remember_admin_alert(conversation_id)
@@ -531,7 +532,15 @@ class LeadHandoverService:
                 "primary_agent_phone": "",
             }
         admin_list = self.get_admin_recipients(db=db, untagged_only=untagged_only)
-        if additional_recipients:
+        from app.services.alert_safety import apply_recipient_policy, handover_fallback_recipient
+
+        # No specialist matched. Unset HANDOVER_FALLBACK_RECIPIENT keeps today's
+        # admin list (Irene first, then the other admin numbers). A set value
+        # replaces that list. Staging override still wins inside apply_recipient_policy.
+        fallback = handover_fallback_recipient()
+        if fallback:
+            admin_list = apply_recipient_policy([{"phone": fallback, "name": "handover fallback"}])
+        if additional_recipients and not fallback:
             admin_list = _append_unique_recipients(admin_list, additional_recipients)
         if customer_told_unit_check:
             promise_line = (
@@ -590,7 +599,10 @@ class LeadHandoverService:
         for adm in admin_list:
             target_phone = adm["phone"]
             try:
-                res = self.send_template_func(
+                from app.services.alert_safety import send_admin_alert
+
+                res = send_admin_alert(
+                    self.send_template_func,
                     inbox_id=inbox_id,
                     to_phone=target_phone,
                     template_name=os.getenv(
@@ -652,6 +664,7 @@ class LeadHandoverService:
             "is_tie": False,
             "assignment_verified": False,
             "public_promise": bool(customer_told_unit_check),
+            "routing_reason": reason,
             "admin_only_handover": True,
             "admin_alert_recipients": admin_list,
             "diagnostic": note,
@@ -691,6 +704,7 @@ class LeadHandoverService:
             "assignment_verified": False,
             "public_promise": False,
             "diagnostic": note,
+            "routing_reason": reason,
             "primary_agent_name": "",
             "primary_agent_phone": "",
         }
@@ -863,22 +877,27 @@ class LeadHandoverService:
             routed_targets = []
             is_fallback = False
             is_tie = False
+            routing_reason = None
 
+            from app.services.alert_safety import primary_alert_phone
+
+            primary_phone = primary_alert_phone()
             if intent and str(intent).strip().upper() in ["OUT_OF_SCOPE", "OUT_OF_CONTEXT"]:
-                # Step 4: Out-of-scope redirection directly to Irene Leong (+601165144931) and active admins
+                # Step 4: Out-of-scope redirection directly to the primary alert number and active admins
                 admin_list = self.get_admin_recipients(db=db)
                 for adm in admin_list:
                     routed_targets.append({
                         "phone": adm["phone"],
                         "name": adm["name"],
-                        "score": 100 if adm["phone"] == "+601165144931" else 90,
+                        "score": 100 if adm["phone"] == primary_phone else 90,
                         "remark": "⚠️ Out of Scope Inquiry: Redirected to Irene Leong (+60 11-6514 4931) and Admin Team for clarification.",
                     })
                 max_score = 100
             elif intent and str(intent).strip().upper() in ["AGENT", "AGENT_INQUIRY", "BROKER"]:
                 # Co-broke agent/broker inquiry: Handled directly by Irene Leong (Main Number: +601165144931)
+                routing_reason = "irene_agent"
                 routed_targets.append({
-                    "phone": "+601165144931",
+                    "phone": primary_phone,
                     "name": "Irene Leong (Main Number)",
                     "score": 100,
                     "remark": "🤝 Co-Broke Agent Inquiry: Handled directly by Main Number.",
@@ -978,6 +997,24 @@ class LeadHandoverService:
                         })
                 max_score = winner["score"]
 
+            from app.services.alert_safety import staging_override_numbers as _override_numbers
+
+            # WhatsApp alerts use the override list alone. Assignment below
+            # still uses the matched specialist.
+            assignment_targets = list(routed_targets)
+            _override = _override_numbers()
+            if _override is not None:
+                routed_targets = [
+                    {
+                        "phone": phone,
+                        "name": "staging-override",
+                        "score": 0,
+                        "remark": "staging recipient override",
+                        "agent": None,
+                        "is_primary": False,
+                    }
+                    for phone in _override
+                ]
             dispatched_phones = []
             delivery_details = {}
             for target in routed_targets:
@@ -1032,7 +1069,10 @@ class LeadHandoverService:
                 ]
 
                 # 1. Send WhatsApp Template to staff / admin
-                res = self.send_template_func(
+                from app.services.alert_safety import send_admin_alert
+
+                res = send_admin_alert(
+                    self.send_template_func,
                     inbox_id=inbox_id,
                     to_phone=target_phone,
                     template_name=os.getenv(
@@ -1076,8 +1116,8 @@ class LeadHandoverService:
                     }
 
             primary_target = next(
-                (t for t in routed_targets if t.get("is_primary")),
-                (routed_targets[0] if routed_targets else None)
+                (t for t in assignment_targets if t.get("is_primary")),
+                (assignment_targets[0] if assignment_targets else None)
             )
 
             # 2. Attach primary contact card only to a real E.164. cw: ids never become Graph `to`.
@@ -1231,6 +1271,7 @@ class LeadHandoverService:
                 "delivery_details": delivery_details,
                 "is_fallback": is_fallback,
                 "is_tie": is_tie,
+                "routing_reason": routing_reason,
                 "top_score": max_score,
                 "targets": routed_targets,
                 "primary_agent_name": primary_target["name"] if primary_target else "",

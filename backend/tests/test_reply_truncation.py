@@ -161,7 +161,8 @@ class ReplyTruncationTests(unittest.TestCase):
         self.assertNotIn("Since you mentioned that you have land", reply)
         self.assertTrue(reply.rstrip().endswith((".", "!", "?")))
         self.assertIn("Miss Lee", reply)
-        self.assertIn("asking price", reply.lower())
+        self.assertIn("owner", reply.lower())
+        self.assertEqual(reply.count("?"), 1)
         self.assertFalse(is_handover_promised(reply))
         self.assertFalse(result["promises_handover"])
 
