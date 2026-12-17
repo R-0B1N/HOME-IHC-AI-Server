@@ -31,6 +31,43 @@ class SimulatorInputError(ValueError):
     """The request named a conversation that is not a simulator conversation."""
 
 
+EMPTY_HANDOVER = {
+    "fired": False,
+    "assignee": None,
+    "routing_reason": None,
+    "private_note": None,
+}
+_HANDOVER_REASONS = {
+    "below_threshold",
+    "intent_incompatible",
+    "assignment_failed",
+    "irene_agent",
+}
+
+
+def handover_report(result: Optional[Dict[str, Any]], private_note: Optional[str] = None) -> Dict[str, Any]:
+    """Copy the handover service result. Does not score or choose a recipient."""
+    if not result:
+        return dict(EMPTY_HANDOVER)
+    reason = result.get("routing_reason")
+    if reason not in _HANDOVER_REASONS:
+        reason = None
+    assignee = None
+    agents = result.get("assigned_agents") or []
+    if agents:
+        first = agents[0] or {}
+        assignee = first.get("name") or first.get("phone_number")
+    elif result.get("primary_agent_name"):
+        assignee = result.get("primary_agent_name")
+    note = private_note if private_note else None
+    return {
+        "fired": True,
+        "assignee": assignee or None,
+        "routing_reason": reason,
+        "private_note": note,
+    }
+
+
 class SimClock:
     """Injectable clock. advance() moves it without sleeping."""
 
@@ -311,6 +348,25 @@ def run_scenario(
         side_effect=lambda conversation_id: list(_load_json(store, _transcript_key(conversation_id)) or []),
     )
     history_patch.start()
+    from app.services.lead_handover import LeadHandoverService
+
+    captured_handover = {"result": None, "note": None}
+    original_dispatch = LeadHandoverService.dispatch
+
+    def _recording_dispatch(self, *args, **kwargs):
+        start = len(events)
+        result = original_dispatch(self, *args, **kwargs)
+        notes = [
+            item.get("content")
+            for item in events[start:]
+            if item.get("kind") == "private_note" and item.get("content")
+        ]
+        captured_handover["result"] = result
+        captured_handover["note"] = notes[-1] if notes else None
+        return result
+
+    dispatch_patch = patch.object(LeadHandoverService, "dispatch", _recording_dispatch)
+    dispatch_patch.start()
     report_turns = []
     message_id = 1
     try:
@@ -423,6 +479,13 @@ def run_scenario(
                             "content_attributes": {"source": "ihc_backend"},
                         })
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            handover = (
+                handover_report(captured_handover["result"], captured_handover["note"])
+                if captured_handover["result"]
+                else dict(EMPTY_HANDOVER)
+            )
+            captured_handover["result"] = None
+            captured_handover["note"] = None
             report_turns.append({
                 "index": len(report_turns) + 1,
                 "role": role,
@@ -432,11 +495,13 @@ def run_scenario(
                 "labels": labels,
                 "events": extra_events,
                 "vision_reads": vision_reads,
+                "handover": handover,
                 "elapsed_ms": elapsed_ms,
             })
     finally:
         if store is not None:
             store.set(f"sim_now:{identity['conversation_id']}", str(clock()))
+        dispatch_patch.stop()
         history_patch.stop()
         set_pause_clock(time.time)
         celery_patch.stop()

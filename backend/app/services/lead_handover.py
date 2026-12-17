@@ -657,6 +657,7 @@ class LeadHandoverService:
             "is_tie": False,
             "assignment_verified": False,
             "public_promise": bool(customer_told_unit_check),
+            "routing_reason": reason,
             "admin_only_handover": True,
             "admin_alert_recipients": admin_list,
             "diagnostic": note,
@@ -696,6 +697,7 @@ class LeadHandoverService:
             "assignment_verified": False,
             "public_promise": False,
             "diagnostic": note,
+            "routing_reason": reason,
             "primary_agent_name": "",
             "primary_agent_phone": "",
         }
@@ -868,6 +870,7 @@ class LeadHandoverService:
             routed_targets = []
             is_fallback = False
             is_tie = False
+            routing_reason = None
 
             from app.services.alert_safety import primary_alert_phone
 
@@ -885,6 +888,7 @@ class LeadHandoverService:
                 max_score = 100
             elif intent and str(intent).strip().upper() in ["AGENT", "AGENT_INQUIRY", "BROKER"]:
                 # Co-broke agent/broker inquiry: Handled directly by Irene Leong (Main Number: +601165144931)
+                routing_reason = "irene_agent"
                 routed_targets.append({
                     "phone": primary_phone,
                     "name": "Irene Leong (Main Number)",
@@ -1260,6 +1264,7 @@ class LeadHandoverService:
                 "delivery_details": delivery_details,
                 "is_fallback": is_fallback,
                 "is_tie": is_tie,
+                "routing_reason": routing_reason,
                 "top_score": max_score,
                 "targets": routed_targets,
                 "primary_agent_name": primary_target["name"] if primary_target else "",
