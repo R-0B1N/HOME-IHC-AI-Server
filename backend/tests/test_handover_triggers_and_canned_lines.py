@@ -11,7 +11,10 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from app.services.canned_lines import canned_lines_path, load_canned_lines, missing_translations
+from app.services.human_takeover import note_pause_once, pause_note_text
 from app.services.lead_handover import AgentSpecializationScorer, LeadHandoverService
+from app.services.photo_quality import guard_unbacked_photo_promise, photo_ack_plain
+from app.services.qualification_questions import next_qualification_question, qualification_turn
 from app.services.role_contract import apply_role_evidence, hot_lead_qualified
 from app.services.system_prompts import get_multilingual_greeting
 
@@ -167,22 +170,70 @@ class CannedLineTests(unittest.TestCase):
         _walk(load_canned_lines())
         self.assertIn("您", load_canned_lines()["photo"]["ack_handover"]["zh"])
 
-    def test_flag_on_greeting_matches_the_english_menu(self):
+    def test_flag_on_greeting_matches_the_flag_off_text(self):
+        with patch.dict(os.environ, {"MULTILANG_CANNED_ENABLED": "0"}):
+            off_en = get_multilingual_greeting("en", "Aina")
+            off_ms = get_multilingual_greeting("ms", "Aina")
+            off_zh = get_multilingual_greeting("zh", "Aina")
         with patch.dict(os.environ, {"MULTILANG_CANNED_ENABLED": "1"}):
-            malay = get_multilingual_greeting("ms", "Aina")
-            chinese = get_multilingual_greeting("zh", "Aina")
-        for greeting in (malay, chinese):
-            self.assertIn(" Aina", greeting)
-            self.assertIn("Senior Property Agent", greeting)
-            self.assertIn("ERA Realtor", greeting)
-            self.assertIn("Home IHC", greeting)
-            self.assertIn("https://my.mecard.my/1733211127", greeting)
-            self.assertIn("Personal Buyer", greeting)
-            self.assertIn("Property Agent / Broker", greeting)
-            self.assertIn("Seller / Property Owner", greeting)
-        self.assertIn("Ejen Hartanah Kanan", malay)
-        self.assertIn("资深房产经纪", chinese)
-        self.assertNotIn("你", chinese)
+            on_en = get_multilingual_greeting("en", "Aina")
+            on_ms = get_multilingual_greeting("ms", "Aina")
+            on_zh = get_multilingual_greeting("zh", "Aina")
+        self.assertEqual(on_en, off_en)
+        self.assertEqual(on_ms, off_ms)
+        self.assertEqual(on_zh, off_zh)
+        self.assertIn("😊", on_en)
+        self.assertIn("\n🙋", on_en)
+        self.assertIn("\n🤝", on_ms)
+        self.assertIn("\n🏡", on_zh)
+
+    def test_plain_photo_ack_is_read_from_canned_lines(self):
+        with patch("app.services.canned_lines.line", return_value="CANNED PLAIN") as mocked:
+            self.assertEqual(photo_ack_plain("zh"), "CANNED PLAIN")
+            self.assertEqual(mocked.call_args.args[0], "photo.ack_plain")
+            self.assertEqual(mocked.call_args.args[1], "zh")
+        cleaned = guard_unbacked_photo_promise(
+            "Thanks for the photo! I'll check this unit with our team and update you here shortly.",
+            turn_has_image=True,
+            handover_backed=False,
+            language="zh",
+        )
+        self.assertEqual(cleaned, "谢谢，我看到您发来的图片了。")
+
+    def test_pause_note_uses_the_conversation_language(self):
+        class _Redis:
+            def __init__(self):
+                self.values = {}
+
+            def set(self, key, value, nx=False, ex=None):
+                if nx and key in self.values:
+                    return False
+                self.values[key] = value
+                return True
+
+        notes = []
+        with patch.dict(os.environ, {"MULTILANG_CANNED_ENABLED": "1"}):
+            note_pause_once(_Redis(), 8800100, lambda _cid, text: notes.append(text), language="zh")
+            self.assertIn("已在此对话中发送了消息", notes[0])
+            self.assertIn("dalam perbualan ini", pause_note_text("ms"))
+
+    def test_tenant_intake_is_not_the_buyer_budget_question(self):
+        session, collected = {}, {"customer_category": "tenant"}
+        reply = qualification_turn(session, collected, None, "en")
+        self.assertIn("name", reply.lower())
+        self.assertNotIn("screenshot", reply.lower())
+        collected["name"] = "Aina"
+        follow = qualification_turn(session, collected, None, "en")
+        self.assertIn("rent", follow.lower())
+
+    def test_agent_step_asks_for_a_name_card_instead_of_ren(self):
+        _key, text = next_qualification_question(
+            "agent",
+            {"name": "Ken", "company_name": "ERA"},
+            "en",
+        )
+        self.assertIn("name card", text.lower())
+        self.assertNotIn("ren", text.lower())
 
 
 class CalendarTests(unittest.TestCase):

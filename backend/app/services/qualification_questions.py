@@ -59,9 +59,9 @@ def _buyer_steps() -> List[dict]:
         {
             "key": "budget",
             "met": lambda c: _filled(c, "buyer_budget", "budget") or bool(c.get("buyer_budget_grounded")),
-            "en": "What is your budget for this purchase?",
-            "ms": "Berapakah bajet anda untuk pembelian ini?",
-            "zh": "您这次购买的预算是多少？",
+            "en": "What is your budget?",
+            "ms": "Berapakah bajet anda?",
+            "zh": "您的预算是多少？",
         },
     ]
 
@@ -135,6 +135,75 @@ def _landlord_steps() -> List[dict]:
     return steps
 
 
+def _tenant_steps() -> List[dict]:
+    """One question per turn from the seeded Tenant workflow (steps 31–40)."""
+    return [
+        {
+            "key": "name",
+            "met": lambda c: _filled(c, "name"),
+            "en": "May I know your name?",
+            "ms": "Boleh saya tahu nama anda?",
+            "zh": "请问您怎么称呼？",
+        },
+        {
+            "key": "location",
+            "met": lambda c: _filled(c, "location", "current_location", "buyer_location"),
+            "en": "May I know where you are looking to rent? Bentong, Temerloh / Mentakab, or Raub.",
+            "ms": "Boleh saya tahu anda ingin menyewa di mana? Bentong, Temerloh / Mentakab, atau Raub.",
+            "zh": "请问您想在哪里租房？文冬、淡马鲁 / 文德甲，还是劳勿？",
+        },
+        {
+            "key": "purpose",
+            "met": lambda c: _filled(c, "rental_purpose"),
+            "en": "What is your purpose for renting?",
+            "ms": "Apakah tujuan anda menyewa?",
+            "zh": "您租房的用途是什么？",
+        },
+        {
+            "key": "move_in",
+            "met": lambda c: _filled(c, "move_in_date"),
+            "en": "What is your preferred move-in date?",
+            "ms": "Bilakah anda ingin mula menyewa?",
+            "zh": "您希望什么时候入住？",
+        },
+        {
+            "key": "budget",
+            "met": lambda c: _filled(c, "budget", "rent_budget") or bool(c.get("rent_budget_grounded")),
+            "en": "May I know your monthly budget for this rental?",
+            "ms": "Boleh saya tahu bajet sewa sebulan anda?",
+            "zh": "请问您这个租约的每月预算是多少？",
+        },
+        {
+            "key": "use_type",
+            "met": lambda c: _filled(c, "use_type"),
+            "en": "Will this rental be for personal use or for a business?",
+            "ms": "Sewaan ini untuk kegunaan peribadi atau untuk perniagaan?",
+            "zh": "这次租赁是自用，还是公司承租？",
+        },
+        {
+            "key": "property_type",
+            "met": lambda c: _filled(c, "property_type"),
+            "en": "What type of property do you want to rent? Residential, commercial, industrial, or lease land.",
+            "ms": "Jenis hartanah apa yang anda ingin sewa? Kediaman, komersial, perindustrian, atau tanah pajakan.",
+            "zh": "您想租哪一类房产？住宅、商业、工业，还是租赁地？",
+        },
+        {
+            "key": "furnishing",
+            "met": lambda c: _filled(c, "furnishing"),
+            "en": "What furnishing or size do you need?",
+            "ms": "Apakah perabot atau keluasan yang anda perlukan?",
+            "zh": "您需要怎样的装修或面积？",
+        },
+        {
+            "key": "utilities",
+            "met": lambda c: _filled(c, "utilities"),
+            "en": "Which utilities do you need, for example 3-phase power, TNB, or water?",
+            "ms": "Utiliti apa yang anda perlukan, contohnya kuasa 3 fasa, TNB, atau air?",
+            "zh": "您需要哪些公用设施，例如三相电、国能电或水？",
+        },
+    ]
+
+
 def _agent_steps() -> List[dict]:
     return [
         {
@@ -145,11 +214,11 @@ def _agent_steps() -> List[dict]:
             "zh": "请问您的经纪公司名称是？",
         },
         {
-            "key": "ren",
-            "met": lambda c: _filled(c, "ren_number"),
-            "en": "What is your REN registration number?",
-            "ms": "Apakah nombor pendaftaran REN anda?",
-            "zh": "请问您的 REN 注册编号是？",
+            "key": "agency_card",
+            "met": lambda c: bool(c.get("agency_card_answered")) or _filled(c, "agency_card"),
+            "en": "May I have your agency name card?",
+            "ms": "Boleh saya dapatkan kad nama agensi anda?",
+            "zh": "请问可以发我您的公司名片吗？",
         },
         {
             "key": "client_location",
@@ -183,6 +252,8 @@ def _steps_for(role: str) -> List[dict]:
         return _landlord_steps()
     if role_clean in {"agent", "broker"}:
         return _agent_steps()
+    if role_clean in {"tenant", "renter"}:
+        return _tenant_steps()
     return _buyer_steps()
 
 
@@ -201,8 +272,8 @@ def _note_unanswered(collected: dict, last_key: Optional[str]) -> None:
         collected["selling_timeline"] = "unspecified"
     elif last_key == "agency" and not _filled(collected, "company_name"):
         collected["company_name"] = "unspecified"
-    elif last_key == "ren" and not _filled(collected, "ren_number"):
-        collected["ren_number"] = "unspecified"
+    elif last_key in {"ren", "agency_card"} and not _filled(collected, "agency_card", "ren_number"):
+        collected["agency_card_answered"] = True
 
 
 def _with_name(text: str, collected: dict) -> str:
@@ -237,6 +308,8 @@ def next_qualification_question(
             role_key = "seller"
         elif role_key in {"agent", "broker"}:
             role_key = "agent"
+        elif role_key in {"tenant", "renter"}:
+            role_key = "tenant"
         elif role_key not in {"landlord", "buyer"}:
             role_key = "buyer"
         text = line(
@@ -262,16 +335,27 @@ def qualification_turn(
     Starts when the customer picks a category. Later turns ask the next
     unanswered item until the list is finished.
     """
-    del turn_text
     if session.get("qualification_done"):
         return None
     role = (explicit_category or collected.get("customer_category") or "").strip().lower()
-    if role in {"renter", "tenant"}:
-        role = "buyer"
-    starting = bool(explicit_category) and not session.get("qualification_active")
+    if role == "renter":
+        role = "tenant"
+    from app.services.role_contract import hot_lead_qualified
+
+    if role in {"tenant", "buyer", "seller", "owner", "landlord"} and hot_lead_qualified(
+        "seller" if role == "owner" else role,
+        collected,
+        turn_text or "",
+    ):
+        session["qualification_active"] = False
+        session["qualification_done"] = True
+        return None
+    starting = (
+        bool(explicit_category) or role == "tenant"
+    ) and not session.get("qualification_active")
     if not session.get("qualification_active") and not starting:
         return None
-    if role not in {"buyer", "seller", "owner", "landlord", "agent", "broker"}:
+    if role not in {"buyer", "seller", "owner", "landlord", "agent", "broker", "tenant"}:
         return None
     last_key = session.get("qualification_last_key")
     key, question = next_qualification_question(

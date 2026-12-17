@@ -2,23 +2,23 @@
 # MULTILANG_CANNED_ENABLED defaults off. While it is off, the Python strings stay in use.
 greeting:
   menu:
-    en: "Good day{name}! I'm Irene Leong, a Senior Property Agent from ERA Realtor representing Home IHC. Here is my digital name card: {card}. To send you the most relevant information, may I know which category you belong to? Personal Buyer, Property Agent / Broker, or Seller / Property Owner."
-    ms: "Selamat sejahtera{name}! Saya Irene Leong, Ejen Hartanah Kanan (Senior Property Agent) dari ERA Realtor yang mewakili Home IHC. Ini kad nama digital saya: {card}. Untuk menghantar maklumat yang paling sesuai kepada anda, boleh saya tahu anda dalam kategori yang mana? Personal Buyer, Property Agent / Broker, atau Seller / Property Owner."
-    zh: "您好{name}！我是 Irene Leong，ERA Realtor 的资深房产经纪（Senior Property Agent），代表 Home IHC。这是我的电子名片：{card}。为了给您发送最合适的资料，请问您属于以下哪一类？Personal Buyer、Property Agent / Broker，还是 Seller / Property Owner？"
+    en: "Good day{name}! 😊 I'm Irene Leong, a Senior Property Agent from ERA Realtor representing Home IHC.\n\nHere is my digital name card:\n{card}\n\nTo send you the most relevant information, may I know which category you belong to?\n🙋 Personal Buyer\n🤝 Property Agent / Broker\n🏡 Seller / Property Owner"
+    ms: "Selamat sejahtera{name}! 😊 Saya Irene Leong, Ejen Hartanah Kanan dari ERA Realtor mewakili Home IHC.\n\nIni adalah kad nama digital saya:\n{card}\n\nUntuk menghantar maklumat yang paling tepat kepada anda, boleh saya tahu anda dalam kategori mana?\n🙋 Pembeli Peribadi (Personal Buyer)\n🤝 Ejen Hartanah / Broker (Property Agent / Broker)\n🏡 Penjual / Pemilik Hartanah (Seller / Property Owner)"
+    zh: "您好{name}！😊 我是来自 ERA Realtor 的 Irene Leong，代表 Home IHC 为您服务。\n\n这是我的电子名片：\n{card}\n\n为了给您发送最精准的房产与地皮资料，请问您属于以下哪种类型呢？\n🙋 个人买家 (Personal Buyer)\n🤝 房产经纪 / 中介 (Property Agent / Broker)\n🏡 业主 / 卖家 (Seller / Property Owner)"
 photo:
   ack_handover:
-    en: "Thanks for the photo. I have passed it to the team. The assigned agent will contact you as soon as possible."
-    ms: "Terima kasih atas gambarnya. Saya telah serahkannya kepada pasukan. Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
-    zh: "谢谢您发来的照片。我已经转交给团队。负责的经纪会尽快联系您。"
+    en: "Thanks for the image. I have referred it to our team for checking, and the assigned agent will follow up with you as soon as possible."
+    ms: "Terima kasih atas gambar tersebut. Saya telah merujuknya kepada pasukan kami untuk disemak, dan ejen yang ditugaskan akan membuat susulan dengan anda secepat mungkin."
+    zh: "谢谢您发来的图片。我已转交给我们的团队核实，负责的经纪会尽快与您跟进。"
   ack_plain:
     en: "Thanks, I can see the photo."
     ms: "Terima kasih, saya nampak gambarnya."
-    zh: "谢谢，我看到您的照片了。"
+    zh: "谢谢，我看到您发来的图片了。"
 handover:
   line:
     en: "Thank you{name}! We have recorded your request{property}. The assigned agent will contact you as soon as possible."
     ms: "Terima kasih{name}! Kami telah merekodkan permintaan anda{property}. Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
-    zh: "谢谢{name}！我们已记录您的需求{property}。负责的经纪会尽快联系您。"
+    zh: "好的，感谢您{name}！我们已记录您的需求{property}。负责的经纪会尽快联系您。"
 intake:
   buyer:
     listing_link:
@@ -34,9 +34,46 @@ intake:
       ms: "Jenis hartanah apa yang anda cari? Kediaman, komersial, perindustrian, atau tanah pertanian."
       zh: "您想找哪一类房产？住宅、商业、工业，还是农业地？"
     budget:
-      en: "What is your budget for this purchase?"
-      ms: "Berapakah bajet anda untuk pembelian ini?"
-      zh: "您这次购买的预算是多少？"
+      en: "What is your budget?"
+      ms: "Berapakah bajet anda?"
+      zh: "您的预算是多少？"
+  tenant:
+    name:
+      en: "May I know your name?"
+      ms: "Boleh saya tahu nama anda?"
+      zh: "请问您怎么称呼？"
+    location:
+      en: "May I know where you are looking to rent? Bentong, Temerloh / Mentakab, or Raub."
+      ms: "Boleh saya tahu anda ingin menyewa di mana? Bentong, Temerloh / Mentakab, atau Raub."
+      zh: "请问您想在哪里租房？文冬、淡马鲁 / 文德甲，还是劳勿？"
+    purpose:
+      en: "What is your purpose for renting?"
+      ms: "Apakah tujuan anda menyewa?"
+      zh: "您租房的用途是什么？"
+    move_in:
+      en: "What is your preferred move-in date?"
+      ms: "Bilakah anda ingin mula menyewa?"
+      zh: "您希望什么时候入住？"
+    budget:
+      en: "May I know your monthly budget for this rental?"
+      ms: "Boleh saya tahu bajet sewa sebulan anda?"
+      zh: "请问您这个租约的每月预算是多少？"
+    use_type:
+      en: "Will this rental be for personal use or for a business?"
+      ms: "Sewaan ini untuk kegunaan peribadi atau untuk perniagaan?"
+      zh: "这次租赁是自用，还是公司承租？"
+    property_type:
+      en: "What type of property do you want to rent? Residential, commercial, industrial, or lease land."
+      ms: "Jenis hartanah apa yang anda ingin sewa? Kediaman, komersial, perindustrian, atau tanah pajakan."
+      zh: "您想租哪一类房产？住宅、商业、工业，还是租赁地？"
+    furnishing:
+      en: "What furnishing or size do you need?"
+      ms: "Apakah perabot atau keluasan yang anda perlukan?"
+      zh: "您需要怎样的装修或面积？"
+    utilities:
+      en: "Which utilities do you need, for example 3-phase power, TNB, or water?"
+      ms: "Utiliti apa yang anda perlukan, contohnya kuasa 3 fasa, TNB, atau air?"
+      zh: "您需要哪些公用设施，例如三相电、国能电或水？"
   seller:
     name:
       en: "May I have your full name?"
@@ -92,10 +129,10 @@ intake:
       en: "What is your agency name?"
       ms: "Apakah nama agensi anda?"
       zh: "请问您的经纪公司名称是？"
-    ren:
-      en: "What is your REN registration number?"
-      ms: "Apakah nombor pendaftaran REN anda?"
-      zh: "请问您的 REN 注册编号是？"
+    agency_card:
+      en: "May I have your agency name card?"
+      ms: "Boleh saya dapatkan kad nama agensi anda?"
+      zh: "请问可以发我您的公司名片吗？"
     client_location:
       en: "Which area is your client looking in?"
       ms: "Kawasan mana yang dicari oleh pelanggan anda?"
@@ -111,8 +148,8 @@ intake:
 staff:
   pause_note:
     en: "AI replies are paused because a teammate sent a message in this chat. Post a private note /resume, or resolve and reopen the conversation, to let the bot reply again."
-    ms: "Balasan AI dijeda kerana rakan sepasukan telah menghantar mesej. Hantar nota peribadi /resume, atau selesaikan dan buka semula perbualan, untuk membenarkan bot membalas."
-    zh: "因为同事已在此对话发了消息，AI 回复已暂停。发送私密备注 /resume，或解决并重新打开对话，机器人就会继续回复。"
+    ms: "Balasan AI dijeda kerana rakan sepasukan telah menghantar mesej dalam perbualan ini. Hantar nota peribadi /resume, atau selesaikan dan buka semula perbualan, untuk membenarkan bot membalas."
+    zh: "AI 回复已暂停，因为同事已在此对话中发送了消息。发送私密备注 /resume，或将对话标记为已解决后重新打开，机器人就会继续回复。"
   resume_note:
     en: "AI replies resumed for this conversation."
     ms: "Balasan AI untuk perbualan ini telah disambung semula."

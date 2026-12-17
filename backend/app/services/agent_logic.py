@@ -700,7 +700,7 @@ _PHOTO_REQUEST_NOTE = re.compile(
 from app.services.photo_quality import PHOTO_ACK_HANDOVER as _SIGN_FOLLOWUP
 
 _PHOTO_ALREADY_WITH_TEAM = {
-    "zh": "谢谢，我们已经收到你的照片，团队正在查看。",
+    "zh": "谢谢，我们已经收到您的照片，团队正在查看。",
     "ms": "Terima kasih, kami sudah menerima gambar anda dan pasukan kami sedang melihatnya.",
     "en": "Thanks, we've received your photo and the team is already looking into it.",
 }
@@ -729,7 +729,7 @@ _PHOTO_STATUS_ASK = re.compile(
     re.IGNORECASE,
 )
 _ONGOING_FALLBACK = {
-    "zh": "你好！如果还需要什么，我在这里帮你。",
+    "zh": "您好！如果还需要什么，我在这里帮您。",
     "ms": "Hai! Saya di sini jika anda perlukan apa-apa lagi.",
     "en": "Hi! I'm here if you need anything else.",
 }
@@ -966,11 +966,11 @@ def _sign_question_note(language: str, own_words: str) -> str:
     ))
     if language == "zh":
         if availability and rent:
-            return "你问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉你这两点。我现在还不能报价格。"
+            return "您问这间还在不在，以及每个月租金多少。团队核对后，我会在这里告诉您这两点。我现在还不能报价格。"
         if availability:
-            return "你问这间还在不在。团队核对后，我会在这里告诉你。我现在还不能确认。"
+            return "您问这间还在不在。团队核对后，我会在这里告诉您。我现在还不能确认。"
         if rent:
-            return "你问每个月租金多少。团队核对后，我会在这里告诉你。我现在还不能报价格。"
+            return "您问每个月租金多少。团队核对后，我会在这里告诉您。我现在还不能报价格。"
         return ""
     if language == "ms":
         if availability and rent:
@@ -991,7 +991,11 @@ def _sign_question_note(language: str, own_words: str) -> str:
 
 def _public_sign_reply(text: str, language: str) -> str:
     """Drop a false follow-up promise. Keep any other sentence about the sign."""
-    parts = _SENTENCE_SPLIT.split((text or "").strip()) if text else []
+    raw = (text or "").strip()
+    for canned in _SIGN_FOLLOWUP.values():
+        if raw == canned.strip():
+            return raw
+    parts = _SENTENCE_SPLIT.split(raw) if raw else []
     kept = []
     for part in parts:
         if not part.strip():

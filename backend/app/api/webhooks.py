@@ -211,11 +211,12 @@ async def chatwoot_webhook(request: Request):
 
     if is_private and conversation_id and content.lower().startswith("/resume"):
         from app.services.chatwoot import send_private_note
-        from app.services.human_takeover import clear_human_pause, resume_note_text
+        from app.services.human_takeover import clear_human_pause, conversation_language, resume_note_text
 
+        language = conversation_language(payload, redis_client)
         clear_human_pause(redis_client, conversation_id)
         try:
-            send_private_note(conversation_id, resume_note_text())
+            send_private_note(conversation_id, resume_note_text(language))
         except Exception as resume_err:
             logger.warning("Could not confirm /resume conv=%s: %s", conversation_id, resume_err)
         return {"status": "command_executed", "command": "/resume"}

@@ -6,6 +6,7 @@ A Chatwoot UI send from a staff user, and an outgoing echo with no bot
 identity, does.
 """
 
+import json
 import logging
 import re
 import time
@@ -47,6 +48,15 @@ PAUSE_NOTE = (
     "Post a private note /resume, or resolve and reopen the conversation, to let the bot reply again."
 )
 RESUME_NOTE = "AI replies resumed for this conversation."
+
+
+_pause_now = time.time
+
+
+def set_pause_clock(clock) -> None:
+    """Tests and the simulator inject a clock. Production uses time.time."""
+    global _pause_now
+    _pause_now = clock or time.time
 
 
 def pause_note_text(language: str = "en") -> str:
@@ -231,7 +241,7 @@ def mark_human_pause(redis_client, conversation_id: int) -> bool:
         return False
     ttl = human_pause_minutes() * 60
     try:
-        redis_client.set(_pause_key(conversation_id), str(time.time()), ex=ttl)
+        redis_client.set(_pause_key(conversation_id), str(_pause_now()), ex=ttl)
         return True
     except Exception as exc:
         logger.warning("Could not set human pause conv=%s: %s", conversation_id, exc)
@@ -258,10 +268,45 @@ def human_pause_active(redis_client, conversation_id: int) -> bool:
         return False
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", errors="ignore")
-    return isinstance(raw, str) and bool(raw.strip())
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        started = float(raw.strip())
+    except ValueError:
+        return True
+    if _pause_now() - started >= human_pause_minutes() * 60:
+        clear_human_pause(redis_client, conversation_id)
+        return False
+    return True
 
 
-def note_pause_once(redis_client, conversation_id: int, note_fn: Optional[Callable[[int, str], Any]] = None) -> bool:
+def conversation_language(payload: Optional[dict], redis_client) -> str:
+    """Language stored on the customer's session, else English."""
+    payload = payload if isinstance(payload, dict) else {}
+    conversation = payload.get("conversation") if isinstance(payload.get("conversation"), dict) else {}
+    meta = conversation.get("meta") if isinstance(conversation.get("meta"), dict) else {}
+    sender = meta.get("sender") if isinstance(meta.get("sender"), dict) else {}
+    phone = str(sender.get("phone_number") or "").strip()
+    if phone and redis_client is not None:
+        try:
+            raw = redis_client.get(f"session:{phone}")
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="ignore")
+            if isinstance(raw, str) and raw.strip().startswith("{"):
+                language = json.loads(raw).get("language")
+                if language in {"en", "ms", "zh"}:
+                    return language
+        except Exception:
+            logger.warning("Could not read conversation language")
+    return "en"
+
+
+def note_pause_once(
+    redis_client,
+    conversation_id: int,
+    note_fn: Optional[Callable[[int, str], Any]] = None,
+    language: str = "en",
+) -> bool:
     """Post one private note per pause window. Failures do not raise."""
     if not conversation_id or redis_client is None or note_fn is None:
         return False
@@ -274,7 +319,7 @@ def note_pause_once(redis_client, conversation_id: int, note_fn: Optional[Callab
     if not first:
         return False
     try:
-        note_fn(conversation_id, pause_note_text())
+        note_fn(conversation_id, pause_note_text(language or "en"))
         return True
     except Exception as exc:
         logger.warning("Could not post pause note conv=%s: %s", conversation_id, exc)

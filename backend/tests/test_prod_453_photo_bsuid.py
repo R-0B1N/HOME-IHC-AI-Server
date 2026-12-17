@@ -102,7 +102,7 @@ class PhotoNoMatchTests(unittest.TestCase):
         self.assertNotIn("6831", reply)
         self.assertNotIn("call", reply.lower())
         self.assertNotIn("whatsapp", reply.lower())
-        self.assertIn("thanks for the photo", reply.lower())
+        self.assertIn("thanks for the image", reply.lower())
         self.assertNotIn("home ihc line", reply.lower())
         category = result["updated_session"]["collected_data"].get("customer_category")
         self.assertEqual(category, "renter")
@@ -333,9 +333,10 @@ class PhotoNoMatchTests(unittest.TestCase):
             handover_happened=False,
             photo_no_match=True,
         )
-        self.assertIn("thanks for the photo", photo.lower())
+        self.assertIn("thanks for the image", photo.lower())
         self.assertNotIn("home ihc line", photo.lower())
-        self.assertNotIn("follow up", photo.lower())
+        self.assertNotIn("we will check and follow up", photo.lower())
+        self.assertIn("as soon as possible", photo.lower())
 
 
 class FuzzyStaffSuppressionTests(unittest.TestCase):
@@ -360,7 +361,7 @@ class FuzzyStaffSuppressionTests(unittest.TestCase):
         self.assertNotIn("6830", cleaned)
         self.assertNotIn("44932", cleaned)
         self.assertNotIn("whatsapp", cleaned.lower())
-        self.assertIn("thanks for the photo", cleaned.lower())
+        self.assertIn("thanks for the image", cleaned.lower())
         self.assertNotIn("home ihc line", cleaned.lower())
 
 

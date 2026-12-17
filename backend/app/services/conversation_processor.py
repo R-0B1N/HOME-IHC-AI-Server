@@ -294,6 +294,24 @@ def _attachment_filename(attachment: Dict[str, Any]) -> str:
     return urllib.parse.unquote(name) if name else ""
 
 
+def _batch_language(messages) -> str:
+    from app.services.system_prompts import detect_customer_language
+
+    text = " ".join(
+        str((item or {}).get("content") or "")
+        for item in (messages or [])
+        if isinstance(item, dict)
+    )
+    detected = detect_customer_language(text)
+    return detected if detected in {"en", "ms", "zh"} else "en"
+
+
+def _result_language(agent_result) -> str:
+    session = (agent_result or {}).get("updated_session") if isinstance(agent_result, dict) else None
+    language = session.get("language") if isinstance(session, dict) else None
+    return language if language in {"en", "ms", "zh"} else "en"
+
+
 class ConversationQueueProcessor:
     """
     Modular domain service that processes batched messages from Redis queues,
@@ -1755,7 +1773,12 @@ class ConversationQueueProcessor:
             try:
                 from app.services.chatwoot import send_private_note
 
-                note_pause_once(self.redis_client, conversation_id, send_private_note)
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_result_language(agent_result),
+                )
             except Exception:
                 logger.warning("human pause note failed conv=%s", conversation_id)
             try:
@@ -2023,7 +2046,12 @@ class ConversationQueueProcessor:
             try:
                 from app.services.chatwoot import send_private_note
 
-                note_pause_once(self.redis_client, conversation_id, send_private_note)
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_batch_language(messages),
+                )
             except Exception:
                 logger.warning("human pause note failed conv=%s", conversation_id)
             try:
