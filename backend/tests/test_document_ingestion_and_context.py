@@ -237,7 +237,7 @@ class TestDocumentIngestionAndContext(unittest.TestCase):
         with patch("requests.get", return_value=mock_resp):
             response = client.get(
                 "/api/v1/documents/proxy",
-                params={"url": "https://inbox.bentongland.com.my/rails/active_storage/disk/sample/PELAN_BANGUNAN.pdf"},
+                params={"url": "https://inbox.bentongland.com.my/rails/active_storage/disk/sample/PELAN_BANGUNAN.pdf", "token": __import__("app.core.security", fromlist=["x"]).generate_link_token("doc_proxy", "https://inbox.bentongland.com.my/rails/active_storage/disk/sample/PELAN_BANGUNAN.pdf")},
                 headers={"Range": "bytes=0-100"}
             )
             self.assertEqual(response.status_code, 200)

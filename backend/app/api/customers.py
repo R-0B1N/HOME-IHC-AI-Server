@@ -1,3 +1,4 @@
+from app.core.auth import get_current_user
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.db.models import SessionLocal, Customer, Property, Transaction, Order, InteractionLog
@@ -5,7 +6,8 @@ from pydantic import BaseModel, ConfigDict
 from typing import Optional, Dict, Any, List
 import datetime
 
-router = APIRouter()
+# Security hotfix: every route on this router requires a logged-in dashboard user.
+router = APIRouter(dependencies=[Depends(get_current_user)])
 
 def get_db():
     db = SessionLocal()

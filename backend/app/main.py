@@ -17,9 +17,13 @@ from app.api.acknowledgements import router as acknowledgements_router
 from app.api.documents import router as documents_router
 from app.api.recategorize import router as recategorize_router
 from app.db.models import Base, engine, SessionLocal, User, WorkflowTemplate, Customer, Property, run_schema_migrations
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, require_jwt_secret
 
 logger = logging.getLogger(__name__)
+
+# Fail before touching the database. A missing or blank JWT_SECRET_KEY must
+# stop the process even when Postgres is unreachable. There is no fallback key.
+require_jwt_secret()
 
 # Initialize database schema and run pgvector migrations
 try:
@@ -34,9 +38,17 @@ app = FastAPI(
     version="1.1.0",
 )
 
+# Browser origins allowed to call the API. The dashboard is served same-origin
+# (nginx proxies /api/), so this only matters for cross-origin browser calls.
+# Override/extend with CORS_ALLOW_ORIGINS (comma-separated).
+_cors_env = os.getenv("CORS_ALLOW_ORIGINS", "")
+CORS_ALLOW_ORIGINS = [o.strip().rstrip("/") for o in _cors_env.split(",") if o.strip()] or [
+    "https://database.bentongland.com.my",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOW_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,4 +1,6 @@
 import logging
+import hmac
+import os
 import uuid
 from fastapi import APIRouter, Request, HTTPException, Depends
 from sqlalchemy.orm import Session
@@ -15,12 +17,55 @@ def get_db():
     finally:
         db.close()
 
+def _secret_matches(supplied: str, secret: str) -> bool:
+    if not supplied or not secret:
+        return False
+    try:
+        return hmac.compare_digest(supplied.encode("utf-8"), secret.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def _check_wordpress_secret(request: Request) -> None:
+    """
+    Verify the WordPress sync shared secret (header X-CRM-Webhook-Secret).
+
+    - WORDPRESS_WEBHOOK_SECRET set: require a matching header. The allow-unsigned
+      flag does not bypass a configured secret.
+    - Secret unset: accept the sync when WORDPRESS_WEBHOOK_ALLOW_UNSIGNED is absent
+      or blank (the default) or explicitly on, and log a warning with no payload.
+      Set WORDPRESS_WEBHOOK_ALLOW_UNSIGNED=0 to reject unsigned syncs.
+    """
+    from app.core.security import unsigned_webhook_allowed
+
+    secret = (os.getenv("WORDPRESS_WEBHOOK_SECRET") or "").strip()
+    if secret:
+        supplied = request.headers.get("X-CRM-Webhook-Secret") or ""
+        if not _secret_matches(supplied, secret):
+            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+        return
+    if unsigned_webhook_allowed("WORDPRESS_WEBHOOK_ALLOW_UNSIGNED"):
+        logger.warning(
+            "Accepting unsigned WordPress property sync because WORDPRESS_WEBHOOK_SECRET "
+            "is unset and WORDPRESS_WEBHOOK_ALLOW_UNSIGNED defaults to on. "
+            "Install the updated snippet, set the secret, then set "
+            "WORDPRESS_WEBHOOK_ALLOW_UNSIGNED=0."
+        )
+        return
+    logger.error(
+        "WORDPRESS_WEBHOOK_SECRET is not configured and WORDPRESS_WEBHOOK_ALLOW_UNSIGNED "
+        "is off; rejecting WordPress sync webhook."
+    )
+    raise HTTPException(status_code=403, detail="Webhook secret not configured")
+
+
 @router.post("/property")
 async def sync_wordpress_property(request: Request, db: Session = Depends(get_db)):
     """
     Webhook receiver for WordPress.
     Processes property payload directly and asynchronously for maximum reliability.
     """
+    _check_wordpress_secret(request)
     try:
         data = await request.json()
     except Exception:

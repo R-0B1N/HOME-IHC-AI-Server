@@ -1,3 +1,7 @@
+# These tests post unsigned Chatwoot webhooks. Allow that explicitly so they
+# keep passing after WEBHOOK_ALLOW_UNSIGNED's default is turned off.
+import os as _os
+_os.environ.setdefault("WEBHOOK_ALLOW_UNSIGNED", "1")
 """
 Unit and Integration Regression Test Suite for CR-008:
 Consolidated Meta Weekly Report Template & Dispatch Engine.
