@@ -1,9 +1,11 @@
+from app.core.auth import require_admin
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import List, Optional
 from app.db.models import WorkflowTemplate, SessionLocal
 
-router = APIRouter()
+# Security hotfix: every /api/v1/admin route requires an active admin JWT.
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 class WorkflowStepResponse(BaseModel):

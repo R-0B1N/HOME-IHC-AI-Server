@@ -249,7 +249,7 @@ class TestImageAudioAndDocumentDownloads(unittest.TestCase):
         ), patch("requests.get", return_value=ok) as mock_get:
             response = TestClient(app).get(
                 "/api/v1/documents/proxy",
-                params={"url": public},
+                params={"url": public, "token": __import__("app.core.security", fromlist=["x"]).generate_link_token("doc_proxy", public)},
                 headers={"Range": "bytes=0-100"},
             )
 

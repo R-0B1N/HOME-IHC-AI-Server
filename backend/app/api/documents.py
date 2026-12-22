@@ -17,6 +17,94 @@ from app.services.chatwoot import fetch_chatwoot_attachment, rewrite_chatwoot_at
 
 logger = logging.getLogger(__name__)
 
+import urllib.parse
+from fastapi.security import HTTPAuthorizationCredentials
+from app.core.auth import security_scheme, user_from_optional_credentials
+from app.core.security import verify_link_token
+from app.services.chatwoot import _configured_chatwoot_base, public_chatwoot_hosts
+
+DOC_VIEW_SCOPE = "doc_view"
+DOC_PROXY_SCOPE = "doc_proxy"
+_ACTIVE_STORAGE_PREFIX = "/rails/active_storage/"
+
+
+def _unauthorized():
+    return HTTPException(
+        status_code=401,
+        detail="Authentication credentials required",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _authorize_link(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    db: Session,
+    scope: str,
+    subject: str,
+    token: Optional[str],
+) -> None:
+    """Allow a logged-in dashboard user, or a signed ?token= bound to this exact subject."""
+    if user_from_optional_credentials(credentials, db) is not None:
+        return
+    if verify_link_token(scope, subject, token):
+        return
+    raise _unauthorized()
+
+
+def _host_from_allow_item(item: str) -> str:
+    """Normalize a host or absolute URL from DOCUMENT_PROXY_ALLOWED_HOSTS."""
+    item = (item or "").strip().lower()
+    if not item:
+        return ""
+    if "://" in item:
+        return (urllib.parse.urlsplit(item).hostname or "").lower()
+    host = item.split("/")[0]
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end].lower() if end != -1 else ""
+    return host.split(":")[0]
+
+
+def _allowed_proxy_hosts() -> set:
+    hosts = set(public_chatwoot_hosts())
+    internal = urllib.parse.urlsplit(_configured_chatwoot_base() or "")
+    if internal.hostname:
+        hosts.add(internal.hostname.lower())
+    for item in os.getenv("DOCUMENT_PROXY_ALLOWED_HOSTS", "").split(","):
+        host = _host_from_allow_item(item)
+        if host:
+            hosts.add(host)
+    return hosts
+
+
+def _normalized_proxy_path(path: str) -> str:
+    """Fully unquote the path so a double-encoded '..' cannot skip the traversal check."""
+    current = path or ""
+    seen = None
+    while current != seen:
+        seen = current
+        current = urllib.parse.unquote(current)
+    return current
+
+
+def check_proxy_target(url: str) -> None:
+    """SSRF guard: only http(s) Chatwoot Active Storage URLs on allowlisted hosts."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        _ = parsed.port  # raises ValueError on an illegal port
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid document URL.")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Invalid document URL scheme.")
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="Invalid document URL.")
+    if parsed.hostname.lower() not in _allowed_proxy_hosts():
+        raise HTTPException(status_code=400, detail="Document host is not allowed.")
+    path = _normalized_proxy_path(parsed.path or "")
+    if "\\" in path or not path.startswith(_ACTIVE_STORAGE_PREFIX) or ".." in path.split("/"):
+        raise HTTPException(status_code=400, detail="Only Chatwoot attachment URLs can be proxied.")
+
+
 router = APIRouter(prefix="/api/v1/documents", tags=["Document Services"])
 
 def get_db():
@@ -28,12 +116,19 @@ def get_db():
 
 
 @router.get("/view/{document_identifier}")
-def view_document_inline(document_identifier: str, db: Session = Depends(get_db)):
+def view_document_inline(
+    document_identifier: str,
+    token: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db: Session = Depends(get_db),
+):
     """
     Streams the requested document inline (Content-Disposition: inline) so that mobile
     Chatwoot in-app WebViews and mobile browsers render the PDF directly without redirect errors.
     Supports lookup by document_hash, form_no, or primary key.
+    Requires a logged-in user or a signed ?token= for this identifier.
     """
+    _authorize_link(credentials, db, DOC_VIEW_SCOPE, document_identifier, token)
     form = None
     if document_identifier.isdigit():
         form = db.query(AcknowledgementForm).filter(AcknowledgementForm.id == int(document_identifier)).first()
@@ -91,15 +186,18 @@ def view_document_inline(document_identifier: str, db: Session = Depends(get_db)
 def proxy_document_inline(
     request: Request,
     url: str = Query(..., description="Target document URL to stream inline"),
-    filename: Optional[str] = None
+    filename: Optional[str] = None,
+    token: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db: Session = Depends(get_db),
 ):
     """
     Proxies an external or Chatwoot attachment URL and serves it with inline headers.
     Solves mobile app PDF viewer 302 redirect incompatibilities by translating redirect URLs
     to permanent ActiveStorage proxy URLs and supporting HTTP Range byte-streaming.
     """
-    if not url.startswith("http://") and not url.startswith("https://"):
-        raise HTTPException(status_code=400, detail="Invalid document URL scheme.")
+    _authorize_link(credentials, db, DOC_PROXY_SCOPE, url, token)
+    check_proxy_target(url)
 
     # Translate expiring redirect route to permanent proxy route if applicable,
     # then fetch via the internal Chatwoot base so the API container does not

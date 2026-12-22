@@ -85,3 +85,21 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Administrative privileges required"
         )
     return current_user
+
+
+def user_from_optional_credentials(
+    credentials: Optional[HTTPAuthorizationCredentials], db: Session
+) -> Optional[User]:
+    """Return the active user for a Bearer token, or None when the token is absent or invalid.
+
+    A deactivated account raises 403, the same as get_current_user. Invalid tokens
+    return None so signed-link routes can fall through to the ?token= check.
+    """
+    if not credentials:
+        return None
+    try:
+        return get_current_user(credentials, db)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            raise
+        return None
