@@ -1,0 +1,5 @@
+name: tenant
+contact_name: Synthetic Tenant
+turns:
+  - role: customer
+    text: "I want to rent a shop in Bentong. My budget is RM 2,000 a month."

@@ -1,0 +1,5 @@
+name: landlord
+contact_name: Synthetic Landlord
+turns:
+  - role: customer
+    text: "I have a shop to rent out in Bentong. Expected rent is RM 2,500 a month."

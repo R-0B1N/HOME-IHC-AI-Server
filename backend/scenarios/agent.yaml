@@ -1,0 +1,5 @@
+name: agent
+contact_name: Synthetic Agent
+turns:
+  - role: customer
+    text: "I am a property agent. My agency is Example Agency and my client wants land in Bentong."

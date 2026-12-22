@@ -610,8 +610,15 @@ class AdminWhatsAppDispatcher:
             ]
         self._button_suffix = button_suffix
 
-        # 1. Dispatch single Meta Template message to each admin
-        for phone in self.admin_phones:
+        # 1. Dispatch single Meta Template message to each admin.
+        # Staging override replaces the list. Dry-run is applied inside the send.
+        from app.services.alert_safety import apply_recipient_policy
+
+        admin_targets = apply_recipient_policy(
+            [{"phone": phone, "name": "admin"} for phone in self.admin_phones]
+        )
+        for item in admin_targets:
+            phone = item["phone"]
             clean_phone = phone.strip()
             if not clean_phone:
                 continue
@@ -633,9 +640,11 @@ class AdminWhatsAppDispatcher:
         button_url_suffix: str = "",
     ) -> Dict[str, Any]:
         """Dispatches WhatsApp template message to a single recipient."""
+        from app.services.alert_safety import send_admin_alert
         from app.services.chatwoot import send_whatsapp_template
         try:
-            res = send_whatsapp_template(
+            res = send_admin_alert(
+                send_whatsapp_template,
                 inbox_id=self.inbox_id,
                 to_phone=clean_phone,
                 template_name=self.template_name,
@@ -643,7 +652,16 @@ class AdminWhatsAppDispatcher:
                 language_code=self.template_lang,
                 button_url_suffix=button_url_suffix or None,
             )
-            logger.info(f"Dispatched weekly report Meta template '{self.template_name}' to {clean_phone}")
+            from app.services.alert_safety import alerts_dry_run, mask_recipient
+
+            if alerts_dry_run():
+                logger.info(
+                    "weekly report dry-run template=%s recipient=%s",
+                    self.template_name,
+                    mask_recipient(clean_phone),
+                )
+            else:
+                logger.info(f"Dispatched weekly report Meta template '{self.template_name}' to {clean_phone}")
             return {
                 "status": "sent" if res else "dispatched",
                 "template": self.template_name,

@@ -76,7 +76,9 @@ _LISTING_QUESTION = re.compile(
     r"|\bhow much\b"
     r"|\bwhat(?:'s| is) the (?:price|rent)\b"
     r"|\bis it for (?:rent|sale)\b"
+    r"|\bis (?:the |this |that |it )?(?:house|property|land|unit|home)\b.{0,40}\bfor sale\b"
     r"|\bfor rent\s*\?"
+    r"|\bfor sale\s*\?"
     r"|\bberapa\b"
     r"|多少"
     r"|租金"
@@ -140,10 +142,22 @@ _EXPLICIT_RENTER = re.compile(
     re.IGNORECASE,
 )
 
+# Phase 0 seller phrases. Gated by SELLER_PHRASE_ENABLED so the older
+# first-person patterns stay the only match when the flag is off.
+_PHASE0_SELLER = re.compile(
+    r"("
+    r"\b(?:help|assist)(?:\s+\w+){0,4}\s+to\s+sell(?:e|ing)?\b"
+    r"|\bsell(?:e|ing)?\s+(?:my|our|his|her|their|the|this)\b"
+    r"|\bnak\s+jual\s+(?:rumah|tanah|hartanah)\b"
+    r")",
+    re.IGNORECASE,
+)
+
 _OWN_ASKING = re.compile(
     r"(?:"
     r"asking price"
-    r"|my (?:asking )?price"
+    r"|selling price"
+    r"|my (?:asking |selling )?price"
     r"|i(?:'m| am) asking"
     r"|expected (?:selling )?price"
     r"|harga jualan"
@@ -209,14 +223,38 @@ def is_listing_question(text: str) -> bool:
     return bool(_LISTING_QUESTION.search(_clean(text)))
 
 
+def _selling_price_offer(text: str) -> bool:
+    """'Selling price: RM …' is the customer's own price. 'What is the selling price?' is not."""
+    if not re.search(r"\bselling price\b", text or "", re.IGNORECASE):
+        return False
+    if "?" in text or "？" in text:
+        return False
+    if re.search(r"\b(?:what|how much|berapa|多少)\b", text or "", re.IGNORECASE):
+        return False
+    return True
+
+
+def _phase0_seller_phrase(text: str) -> bool:
+    from app.services.phase0_flags import seller_phrase_enabled
+
+    if not seller_phrase_enabled():
+        return False
+    if _PHASE0_SELLER.search(text or ""):
+        return True
+    return _selling_price_offer(text)
+
+
 def is_explicit_seller_statement(text: str) -> bool:
     """First-person offer or ownership. A question about someone else's listing is not this."""
     raw = _clean(text)
     if not raw:
         return False
-    if is_listing_question(raw) and not _EXPLICIT_SELLER.search(raw):
+    phase0 = _phase0_seller_phrase(raw)
+    if is_listing_question(raw) and not _EXPLICIT_SELLER.search(raw) and not phase0:
         return False
     if _EXPLICIT_SELLER.search(raw):
+        return True
+    if phase0 and not (is_listing_question(raw) and not _PHASE0_SELLER.search(raw)):
         return True
     # "出售" as an offer, not "这间店出售吗" / "is this for sale?"
     if "出售" in raw and not re.search(r"(这|那|你们|店).{0,8}出售吗|出售吗", raw):
@@ -536,6 +574,15 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
         return False
     town = grounded_town(collected, text)
     ptype = grounded_type(collected, text)
+    if role_clean in {"seller", "owner"}:
+        from app.services.phase0_flags import seller_early_handover_enabled
+
+        # Open question for Nick. Default off, so type + location + price stays.
+        if seller_early_handover_enabled():
+            if collected.get("seller_evidence") != "explicit" and not is_explicit_seller_statement(text):
+                return False
+            has_price = bool(collected.get("asking_price_grounded") or own_asking_price(text))
+            return bool(ptype) and (bool(town) or has_price)
     if not town or not ptype:
         return False
     if role_clean in {"seller", "owner"}:
@@ -567,12 +614,41 @@ UNVERIFIED_REPLY_FALLBACK = (
 )
 
 
+_SIGNED_HANDOVER_KEEP = re.compile(
+    r"assigned agent will contact you as soon as possible"
+    r"|ejen yang ditugaskan akan menghubungi anda secepat mungkin"
+    r"|负责的经纪会尽快联系",
+    re.IGNORECASE,
+)
+_SANITIZE_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+")
+
+
 def sanitize_unverified_reply(text: str) -> str:
-    """Remove specialist-contact promises when nobody was actually assigned."""
+    """Remove specialist-contact promises when nobody was actually assigned.
+
+    The signed handover sentence is kept. The photo-turn guard still removes
+    it when no handover actually happened.
+    """
     if not text:
         return text
-    cleaned = _PROMISE_SENTENCE.sub("", text)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if not _SIGNED_HANDOVER_KEEP.search(text):
+        cleaned = _PROMISE_SENTENCE.sub("", text)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        if cleaned:
+            return cleaned
+        return UNVERIFIED_REPLY_FALLBACK
+    kept = []
+    for part in _SANITIZE_SENTENCE.split(text.strip()):
+        piece = part.strip()
+        if not piece:
+            continue
+        if _SIGNED_HANDOVER_KEEP.search(piece):
+            kept.append(piece)
+            continue
+        if _PROMISE_SENTENCE.search(piece):
+            continue
+        kept.append(piece)
+    cleaned = " ".join(kept).strip()
     if cleaned:
         return cleaned
     return UNVERIFIED_REPLY_FALLBACK

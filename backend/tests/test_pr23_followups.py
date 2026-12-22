@@ -462,7 +462,7 @@ class CaptionlessListingMatchTests(unittest.TestCase):
                 generate=_SHOP_REPLY,
             )
         self.assertEqual(result["images_to_send"], [])
-        self.assertTrue(any("reason=category_mismatch" in line for line in logs.output))
+        self.assertTrue(any("reason=not_specific" in line for line in logs.output))
 
     def test_title_match_consistent_with_rent_sends_that_listings_images(self):
         note = f"[Customer sent a photo.] [Photo shows: FOR RENT {SHOP_TITLE}]"

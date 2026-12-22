@@ -116,9 +116,20 @@ class TestCustomerWorkflowStep2RoleAssignmentAndPrematureQuestions(unittest.Test
         self.assertEqual(up_sess.get("current_agent"), "BUYER")
         self.assertEqual(up_sess.get("collected_data", {}).get("customer_category"), "buyer")
         resp = result.get("response", "")
-        # Checks premature buyer questions
-        self.assertTrue(any(kw in resp.lower() for kw in ["area", "budget", "property", "looking", "bentong"]))
+        # First buyer item only: the optional listing link. Later items wait.
+        self.assertIn("screenshot", resp.lower())
+        self.assertEqual(resp.count("?"), 1)
+        self.assertNotIn("budget", resp.lower())
         self.assertFalse(result.get("handover", True))
+        follow = process_persona_state_machine(
+            phone_number="+60123456789",
+            raw_text="No link",
+            session=up_sess,
+            conversation_history="User: Personal Buyer\nAssistant: " + resp,
+            contact_name="John",
+        )
+        self.assertIn("area", follow.get("response", "").lower())
+        self.assertNotIn("budget", follow.get("response", "").lower())
 
     def test_assign_seller_role_and_ask_premature_questions(self):
         # Customer selects "3" or "Seller / Property Owner"
@@ -134,9 +145,20 @@ class TestCustomerWorkflowStep2RoleAssignmentAndPrematureQuestions(unittest.Test
         self.assertEqual(up_sess.get("current_agent"), "SELLER")
         self.assertEqual(up_sess.get("collected_data", {}).get("customer_category"), "seller")
         resp = result.get("response", "")
-        # Checks premature seller questions (location, type/size, asking price, geran)
-        self.assertTrue(any(kw in resp.lower() for kw in ["asking price", "geran", "located", "size", "property"]))
+        # Name is already known from the contact, so the next single question is ownership.
+        self.assertIn("owner", resp.lower())
+        self.assertEqual(resp.count("?"), 1)
+        self.assertNotIn("selling price", resp.lower())
         self.assertFalse(result.get("handover", True))
+        follow = process_persona_state_machine(
+            phone_number="+60123456789",
+            raw_text="I am the owner",
+            session=up_sess,
+            conversation_history="User: 3\nAssistant: " + resp,
+            contact_name="Uncle Lee",
+        )
+        self.assertIn("sell", follow.get("response", "").lower())
+        self.assertNotIn("selling price", follow.get("response", "").lower())
 
     def test_assign_agent_role_and_ask_premature_questions(self):
         # Customer selects "2" or "Property Agent / Broker"
@@ -152,8 +174,9 @@ class TestCustomerWorkflowStep2RoleAssignmentAndPrematureQuestions(unittest.Test
         self.assertEqual(up_sess.get("current_agent"), "AGENT")
         self.assertEqual(up_sess.get("collected_data", {}).get("customer_category"), "agent")
         resp = result.get("response", "")
-        # Checks premature agent questions (agency, REN, client requirements)
-        self.assertTrue(any(kw in resp.lower() for kw in ["agency", "ren", "co-broking", "client", "requirements"]))
+        self.assertIn("agency", resp.lower())
+        self.assertEqual(resp.count("?"), 1)
+        self.assertNotIn("ren", resp.lower())
         self.assertFalse(result.get("handover", True))
 
 
@@ -680,7 +703,8 @@ class TestConversationProcessorAndReportingAttribution(unittest.TestCase):
         self.assertIsNone(collected.get("buyer_budget"))
         self.assertIsNone(collected.get("buyer_location"))
         self.assertFalse(result.get("handover", True))
-        self.assertIn("co-broking", result.get("response", "").lower())
+        self.assertIn("agency", result.get("response", "").lower())
+        self.assertEqual(result.get("response", "").count("?"), 1)
 
     @patch("app.services.agent_logic.generate_conversational_response")
     def test_conv_216_seller_with_geran_extracts_miss_lee_and_skips_inventory_match(self, mock_llm_gen):

@@ -16,6 +16,7 @@ from app.api.transcripts import router as transcripts_router
 from app.api.acknowledgements import router as acknowledgements_router
 from app.api.documents import router as documents_router
 from app.api.recategorize import router as recategorize_router
+from app.api.simulator import router as simulator_router
 from app.db.models import Base, engine, SessionLocal, User, WorkflowTemplate, Customer, Property, run_schema_migrations
 from app.core.security import get_password_hash, require_jwt_secret
 
@@ -152,6 +153,7 @@ app.include_router(properties_router, prefix="/api/v1/properties", tags=["Proper
 app.include_router(customers_router, prefix="/api/v1/customers", tags=["Customers & Leads"])
 app.include_router(settings_router, prefix="/api/v1/settings", tags=["Settings"])
 app.include_router(admin_router, prefix="/api/v1/admin", tags=["Workflows & Admin"])
+app.include_router(simulator_router, prefix="/api/v1/admin", tags=["Staging simulator"])
 app.include_router(transcripts_router)
 app.include_router(acknowledgements_router, prefix="/api/v1/acknowledgements", tags=["Viewing Acknowledgements"])
 app.include_router(documents_router)
