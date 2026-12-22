@@ -27,6 +27,9 @@ services:
     restart: unless-stopped
     ports:
       - "8001:8000"
+    env_file:
+      - .env
+      - .env.jwt
     environment:
       - PYTHONPATH=/app
       - ENVIRONMENT=staging
@@ -59,6 +62,9 @@ services:
     container_name: whatsapp_ai_worker_staging
     restart: unless-stopped
     command: celery -A app.worker.celery_app worker --pool=threads --concurrency=10 --loglevel=info
+    env_file:
+      - .env
+      - .env.jwt
     environment:
       - PYTHONPATH=/app
       - ENVIRONMENT=staging
@@ -88,6 +94,9 @@ services:
     container_name: whatsapp_ai_worker_recategorize_staging
     restart: unless-stopped
     command: celery -A app.worker.celery_app worker -Q recategorize --pool=threads --concurrency=1 --loglevel=info
+    env_file:
+      - .env
+      - .env.jwt
     environment:
       - PYTHONPATH=/app
       - ENVIRONMENT=staging
@@ -115,6 +124,9 @@ services:
     container_name: whatsapp_ai_beat_staging
     restart: unless-stopped
     command: celery -A app.worker.celery_app beat --loglevel=info
+    env_file:
+      - .env
+      - .env.jwt
     environment:
       - PYTHONPATH=/app
       - ENVIRONMENT=staging
