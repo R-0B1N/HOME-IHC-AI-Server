@@ -89,11 +89,6 @@ def vision_read_budget_enabled() -> bool:
     return _on("VISION_READ_BUDGET_ENABLED", True)
 
 
-def seller_early_handover_enabled() -> bool:
-    """
-    When on, a seller hands over with property type plus location or price.
-
-    Default off. The signed Seller doc does not state an exact moment, and the
-    current rule (type + location + asking price) stays until Nick turns this on.
-    """
-    return _on("SELLER_EARLY_HANDOVER_ENABLED", False)
+def multilang_canned_enabled() -> bool:
+    """Use backend/app/templates/i18n/canned_lines.yaml for fixed lines. Default off."""
+    return _on("MULTILANG_CANNED_ENABLED", False)

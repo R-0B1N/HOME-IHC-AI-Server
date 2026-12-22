@@ -1,13 +1,12 @@
 """Shared notify step for photo no-match and undeliverable sends.
 
-Both callers use ``resolve_general_pool``. Every qualifying admin is notified
-on the existing admin-alert template, together with Irene and the fallback
-number. Tagged admins are not added: this path calls the alert with
-``untagged_only=True`` instead of the all-active-admin recipient list.
-A Chatwoot conversation has one assignee, so nobody from the pool is assigned
-individually. When ``CHATWOOT_ADMIN_TEAM_ID`` is set, the conversation is
-assigned to that team. When it is unset, the assignee is cleared. Specialist
-score, tie, and intent_incompatible routing does not come through here.
+The WhatsApp alert uses the same recipient list as a specialist no-match:
+Irene, then the other admin number, then every active admin. That list is
+``LeadHandoverService.get_admin_recipients`` with the untagged-pool flag left
+off. The general pool is still resolved so the conversation can be assigned
+to the admin team, or left unassigned when that team is unset. Nobody from
+the pool is assigned individually. Specialist score, tie, and
+intent_incompatible routing does not come through here.
 """
 
 import logging
@@ -135,7 +134,7 @@ def handover_without_specialist(
     alert_already_sent: bool = False,
     db: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Notify the untagged pool, Irene, and the fallback number."""
+    """Alert the no-match admin list. Do not assign a specialist."""
     service = service or LeadHandoverService()
     note = with_photo_links(note, photo_urls)
     duplicate_alert = skip_admin_alert or admin_alert_should_suppress(
@@ -199,13 +198,22 @@ def handover_without_specialist(
     else:
         context = (note or "").strip()
     alert = {}
+    alert_db = db
+    close_alert_db = False
+    if alert_db is None:
+        try:
+            alert_db = service.session_factory()
+            close_alert_db = True
+        except Exception as exc:
+            logger.warning("Could not open a session for admin alert recipients: %s", exc)
+            alert_db = None
     try:
         told_check = bool(customer_told_unit_check) or reason == "photo_no_match"
         alert = service._alert_admins_no_specialist(
             conversation_id=conversation_id,
             reason=reason,
             score=0,
-            db=db,
+            db=alert_db,
             customer_name=customer_name,
             customer_phone=customer_phone or "",
             whatsapp_username=whatsapp_username,
@@ -220,15 +228,19 @@ def handover_without_specialist(
             customer_told_unit_check=told_check,
             handover_active=handover_active,
             alert_already_sent=alert_already_sent,
-            additional_recipients=recipients,
-            untagged_only=True,
             post_private_note=False,
         )
     except Exception as exc:
         logger.warning("Admin alert failed for %s: %s", reason, exc)
         alert = {"error": str(exc)}
+    finally:
+        if close_alert_db and alert_db is not None:
+            try:
+                alert_db.close()
+            except Exception:
+                pass
     names = combined_recipient_names(
-        recipients,
+        [],
         (alert or {}).get("admin_alert_recipients") or [],
     )
     parts = [context]
@@ -273,7 +285,7 @@ def handover_without_specialist(
         "unassigned": cleared,
         "team_assigned": team_assigned,
         "team_id": team_id if team_assigned else None,
-        "notified": [item["name"] for item in recipients],
+        "notified": names,
         "reason": reason,
         "alert": alert,
     }

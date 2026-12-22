@@ -12,17 +12,17 @@ from app.services.phase0_flags import (
 # Truthful photo lines. The team sentence is only for a turn that really
 # handed the chat over. Nick reviews the wording in the QA transcripts.
 PHOTO_ACK_HANDOVER = {
-    "zh": "谢谢你发来的照片。我已经转交给团队。负责的经纪会尽快联系你。",
-    "ms": "Terima kasih atas gambarnya. Saya telah serahkannya kepada pasukan. Ejen yang ditugaskan akan menghubungi anda secepat mungkin.",
-    "en": "Thanks for the photo. I have passed it to the team. The assigned agent will contact you as soon as possible.",
+    "zh": "谢谢您发来的图片。我已转交给我们的团队核实，负责的经纪会尽快与您跟进。",
+    "ms": "Terima kasih atas gambar tersebut. Saya telah merujuknya kepada pasukan kami untuk disemak, dan ejen yang ditugaskan akan membuat susulan dengan anda secepat mungkin.",
+    "en": "Thanks for the image. I have referred it to our team for checking, and the assigned agent will follow up with you as soon as possible.",
 }
 PHOTO_ACK_PLAIN = {
-    "zh": "谢谢，我看到照片了。",
+    "zh": "谢谢，我看到您发来的图片了。",
     "ms": "Terima kasih, saya nampak gambarnya.",
     "en": "Thanks, I can see the photo.",
 }
 TEXT_TURN_NEUTRAL = {
-    "zh": "收到。接下来你希望我怎么帮你？",
+    "zh": "收到。接下来您希望我怎么帮您？",
     "ms": "Baik, saya catat. Apa langkah seterusnya yang anda mahu?",
     "en": "Noted. What would you like to do next?",
 }
@@ -116,6 +116,15 @@ def _language(language: str) -> str:
     return "en"
 
 
+def photo_ack_plain(language: str) -> str:
+    """Canned plain photo line. The Python dict is only the flag-off fallback."""
+    language = _language(language)
+    from app.services.canned_lines import line
+
+    fallback = PHOTO_ACK_PLAIN.get(language) or PHOTO_ACK_PLAIN["en"]
+    return line("photo.ack_plain", language, fallback) or fallback
+
+
 def _canned_prefixes():
     from app.services.agent_logic import _SIGN_FOLLOWUP
 
@@ -165,7 +174,7 @@ def guard_unbacked_photo_promise(
         return text
     if not kept:
         if turn_has_image:
-            return PHOTO_ACK_PLAIN[language]
+            return photo_ack_plain(language)
         return TEXT_TURN_NEUTRAL[language]
     return " ".join(kept).strip()
 

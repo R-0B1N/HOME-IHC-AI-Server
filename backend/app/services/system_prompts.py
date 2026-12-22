@@ -334,6 +334,11 @@ def get_multilingual_greeting(language: str, customer_name: str = None) -> str:
     presenting Step 2 category selection (Personal Buyer, Property Agent / Broker, Seller).
     """
     name_str = f" {customer_name}" if customer_name else ""
+    from app.services.canned_lines import line
+
+    templ = line("greeting.menu", language or "en")
+    if templ:
+        return templ.format(name=name_str, card=DIGITAL_NAME_CARD_URL)
     if language == "zh":
         return (
             f"您好{name_str}！😊 我是来自 ERA Realtor 的 Irene Leong，代表 Home IHC 为您服务。\n\n"
@@ -463,6 +468,11 @@ def get_multilingual_handover_wrapup(language: str, customer_name: str = None, p
 
     name_str = f" {customer_name}" if customer_name else ""
     prop_str = f" ({property_title})" if property_title else ""
+    from app.services.canned_lines import line
+
+    templ = line("handover.line", language or "en")
+    if templ and signed_handover_wording_enabled():
+        return templ.format(name=name_str, property=prop_str)
     if signed_handover_wording_enabled():
         if language == "zh":
             return (

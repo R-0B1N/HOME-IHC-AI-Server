@@ -294,6 +294,24 @@ def _attachment_filename(attachment: Dict[str, Any]) -> str:
     return urllib.parse.unquote(name) if name else ""
 
 
+def _batch_language(messages) -> str:
+    from app.services.system_prompts import detect_customer_language
+
+    text = " ".join(
+        str((item or {}).get("content") or "")
+        for item in (messages or [])
+        if isinstance(item, dict)
+    )
+    detected = detect_customer_language(text)
+    return detected if detected in {"en", "ms", "zh"} else "en"
+
+
+def _result_language(agent_result) -> str:
+    session = (agent_result or {}).get("updated_session") if isinstance(agent_result, dict) else None
+    language = session.get("language") if isinstance(session, dict) else None
+    return language if language in {"en", "ms", "zh"} else "en"
+
+
 class ConversationQueueProcessor:
     """
     Modular domain service that processes batched messages from Redis queues,
@@ -1430,6 +1448,19 @@ class ConversationQueueProcessor:
                 # stays closed too.
                 reason = agent_result.get("handover_reason")
                 contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
+                if (
+                    not contract_ok
+                    and reason == "qualified"
+                    and str(intent).strip().lower() in {"renter", "tenant"}
+                    and isinstance(collected, dict)
+                    and collected.get("tenant_intake_handed_over")
+                ):
+                    # The persona records that this intake already handed over
+                    # before this recheck, so a later turn is not hot again.
+                    # That mark must not cancel the handover on this turn.
+                    without_mark = dict(collected)
+                    without_mark.pop("tenant_intake_handed_over", None)
+                    contract_ok = hot_lead_qualified(intent, without_mark, final_prompt_text)
                 out_of_scope = str(intent).strip().lower() in {"out_of_scope", "out_of_context"}
                 # A text follow-up while the photo handover is already active must
                 # not open another lead. The photo state itself stays on the session.
@@ -1759,7 +1790,12 @@ class ConversationQueueProcessor:
             try:
                 from app.services.chatwoot import send_private_note
 
-                note_pause_once(self.redis_client, conversation_id, send_private_note)
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_result_language(agent_result),
+                )
             except Exception:
                 logger.warning("human pause note failed conv=%s", conversation_id)
             try:
@@ -1911,7 +1947,7 @@ class ConversationQueueProcessor:
             labels_to_apply.append(role)
         else:
             label_intent = public_intent_label(intent)
-            if label_intent in ["buyer", "seller", "tenant", "agent", "bank valuer"]:
+            if label_intent in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
                 labels_to_apply.append(label_intent)
 
             if photo_no_match or keep_photo_handover_labels or handover_initiated:
@@ -2027,7 +2063,12 @@ class ConversationQueueProcessor:
             try:
                 from app.services.chatwoot import send_private_note
 
-                note_pause_once(self.redis_client, conversation_id, send_private_note)
+                note_pause_once(
+                    self.redis_client,
+                    conversation_id,
+                    send_private_note,
+                    language=_batch_language(messages),
+                )
             except Exception:
                 logger.warning("human pause note failed conv=%s", conversation_id)
             try:
@@ -2308,6 +2349,7 @@ class ConversationQueueProcessor:
             contact_name=contact_name,
         )
         if dispatch_result == "paused":
+            self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
 
         # 11. State and priority persistence
@@ -2335,6 +2377,7 @@ class ConversationQueueProcessor:
             low_signal_turn=bool(session.get("low_signal_turn")),
         )
 
+        self.acknowledge_fetched_batch()
         return {
             "status": "success",
             "conversation_id": conversation_id,
