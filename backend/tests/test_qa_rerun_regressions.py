@@ -266,7 +266,7 @@ class QaRerunRegressionTests(unittest.TestCase):
         source = open(conversation_processor.__file__, encoding="utf-8").read()
         self.assertIn('startswith("mecard.my/")', source)
 
-    def _run_live(self, turns, *, intent="general", reply="Thanks, I have noted those details.", listing=None, extracted=None):
+    def _run_live(self, turns, *, intent="general", reply="Thanks, I have noted those details.", listing=None, extracted=None, search_results=None):
         from contextlib import contextmanager
         from unittest.mock import MagicMock, patch
 
@@ -303,7 +303,7 @@ class QaRerunRegressionTests(unittest.TestCase):
              patch("app.services.conversation_processor.SessionManager.lock_session", side_effect=lock_session), \
              patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"), \
              patch("app.services.agent_logic.find_matching_property", return_value=listing), \
-             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.agent_logic.search_properties", return_value=list(search_results or ([listing] if listing else []))), \
              patch("app.services.agent_logic.generate_conversational_response", return_value={
                  "response": reply,
                  "intent": "general",

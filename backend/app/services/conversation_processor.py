@@ -272,14 +272,34 @@ def fallback_next_question(session: Optional[dict] = None) -> str:
     collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
     from app.services.qualification_questions import next_qualification_question
 
+    role = str(
+        collected.get("customer_category")
+        or session.get("persona_locked")
+        or "buyer"
+    )
     _key, question = next_qualification_question(
-        str(collected.get("customer_category") or "buyer"),
+        role,
         collected,
         session.get("language") or "en",
         last_key=session.get("last_asked_field"),
         advance=False,
     )
-    return question or "Which area are you looking in?"
+    location_known = bool(collected.get("location") or collected.get("buyer_location"))
+    if question and location_known and _key == "location":
+        question = None
+    if question:
+        return question
+    if location_known and not (collected.get("budget") or collected.get("buyer_budget")):
+        return {
+            "ms": "Berapakah bajet anda?",
+            "zh": "您的预算是多少？",
+        }.get(session.get("language") or "en", "What is your budget?")
+    if location_known:
+        return {
+            "ms": "Jenis hartanah apa yang anda cari?",
+            "zh": "您想找哪一类房产？",
+        }.get(session.get("language") or "en", "What type of property are you looking for?")
+    return "Which area are you looking in?"
 
 
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
@@ -312,8 +332,12 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
             "",
             reply,
         ).strip()
+    reply = re.sub(r"(?i)[^.?!？]*\bi will review\b[^.?!？]*[.!]?", "", reply).strip()
     if "mecard.my" in reply or "Personal Buyer" in reply:
-        return reply
+        if "?" not in reply and "？" not in reply:
+            pass
+        else:
+            return reply
     if "photo" in reply.lower() or "gambar" in reply.lower() or "照片" in reply:
         return reply
     listing_ask = bool(re.search(r"info|介绍|资料|maklumat|listing|\?", str(turn_text or ""), re.IGNORECASE) or "？" in str(turn_text or ""))
@@ -356,7 +380,7 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
         session["last_question_text"] = question
         if not reply or reply.lower().startswith("stub"):
             return question
-        if listing_ask and "?" not in reply and "？" not in reply:
+        if str(turn_text or "").strip() and "?" not in reply and "？" not in reply and "mecard.my" not in reply:
             return f"{reply} {question}".strip()
     return reply or question or reply
 

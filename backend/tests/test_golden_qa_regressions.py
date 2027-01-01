@@ -421,7 +421,7 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "我想在文冬买农业地，可以介绍一下吗？"},
         ], intent="buyer_search", reply="STUB Bentong land listing")
         zh = chinese["turns"][1].get("reply") or ""
-        self.assertIn("STUB Bentong land listing", zh)
+        self.assertTrue("Bentong" in zh or "文冬" in zh or "匹配" in zh)
         self.assertNotIn("链接", zh)
         self.assertIn("预算", zh)
 
@@ -430,7 +430,7 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
         ], intent="buyer_search", reply="STUB Bentong land listing")
         ms = malay["turns"][1].get("reply") or ""
-        self.assertIn("STUB Bentong land listing", ms)
+        self.assertTrue("Bentong" in ms or "hartanah" in ms.lower())
         self.assertNotIn("pautan", ms.lower())
         self.assertIn("bajet", ms.lower())
 
@@ -541,6 +541,67 @@ class GoldenQaRegressionTests(unittest.TestCase):
         self.assertFalse(canned["turns"][0]["handover"]["fired"])
         self.assertTrue((canned["turns"][0].get("reply") or "").strip())
         self.assertNotIn("How can I help you with the property?", canned["turns"][0].get("reply") or "")
+
+    def test_golden_round14_listings_fallback_opening_and_rent(self):
+        listing = {
+            "id": "bentong-rubber-9",
+            "title": "9-acre rubber land in Bentong",
+            "city": "Bentong",
+            "land_area_acres": 9,
+            "property_type_sub": "Rubber land",
+            "asking_price_myr": 900000,
+            "property_category": ["Agricultural"],
+        }
+        for _run in range(3):
+            malay = self._run_live([
+                {"text": "Hi saya Ali"},
+                {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+            ], intent="buyer_search", reply="Saya ada beberapa pilihan tanah pertanian di Bentong. Untuk kegunaan apa?", search_results=[listing])
+            ms = malay["turns"][1].get("reply") or ""
+            self.assertIn("9-acre rubber land in Bentong", ms)
+            self.assertIn("bajet", ms.lower())
+            self.assertEqual(ms.count("?"), 1)
+            self.assertNotIn("kegunaan", ms.lower())
+
+            chinese = self._run_live([
+                {"text": "你好"},
+                {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+            ], intent="buyer_search", reply="文冬有一块9英亩橡胶地。您要橡胶地还是其他类型？", search_results=[listing])
+            zh = chinese["turns"][1].get("reply") or ""
+            self.assertIn("9-acre rubber land in Bentong", zh)
+            self.assertIn("预算", zh)
+            self.assertEqual(zh.count("?") + zh.count("？"), 1)
+            self.assertNotIn("其他类型", zh)
+
+        empty = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+            {"role": "resolve", "text": ""},
+            {"text": "Hi again, still interested in Bentong land"},
+        ], intent="buyer_search", reply="")
+        last = empty["turns"][-1]
+        self.assertEqual(last["lead_fields"].get("location"), "Bentong")
+        self.assertNotIn("which area", (last.get("reply") or "").lower())
+        self.assertIn("budget", (last.get("reply") or "").lower())
+
+        opening = self._run_live([
+            {"text": "Hi, good day. We are sourcing agricultural land for lease, about 300 acres, anywhere in Malaysia, rental negotiable."},
+        ], intent="buyer_search", reply="Thanks for the details. I will review my current listings and get back to you.")
+        first = opening["turns"][0].get("reply") or ""
+        self.assertNotIn("i will review", first.lower())
+        self.assertTrue("?" in first or "？" in first)
+
+        landlord = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+        ], intent="seller_intake", reply="STUB")
+        fourth = landlord["turns"][3].get("reply") or ""
+        self.assertNotIn("What rent do you expect per month?", fourth)
+        self.assertNotIn("Could you share the monthly rent you hope to get?", fourth)
+        self.assertIn("RM2,500", fourth)
+        self.assertFalse(landlord["turns"][3]["handover"]["fired"])
 
     def test_golden_s02_s09_s10_handover_lines(self):
         seller = self._run_live([

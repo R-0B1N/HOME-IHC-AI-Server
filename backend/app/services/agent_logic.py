@@ -919,6 +919,72 @@ def customer_sign_reply(
     return photo
 
 
+def _deterministic_listing_reply(collected: dict, language: str, session: dict) -> str:
+    """Named listings for a known town, then exactly one next intake question."""
+    town = str(collected.get("location") or collected.get("buyer_location") or "").strip()
+    if not town:
+        return ""
+    criteria = {"location": town}
+    ptype = collected.get("property_type") or collected.get("buyer_property_type")
+    if ptype:
+        criteria["property_type"] = ptype
+    try:
+        listings = search_properties(criteria, limit=3) or []
+    except Exception:
+        listings = []
+    lines = []
+    for item in listings[:3]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        bits = [title]
+        acres = item.get("land_area_acres")
+        if acres:
+            bits.append(f"{acres:g} acres" if language == "en" else (f"{acres:g} ekar" if language == "ms" else f"{acres:g}英亩"))
+        kind = item.get("property_type_sub") or ""
+        if kind and kind.lower() not in title.lower():
+            bits.append(str(kind))
+        price = item.get("asking_price_myr")
+        if price:
+            bits.append(f"RM{int(price):,}")
+        lines.append(", ".join(bits))
+    if lines:
+        if language == "ms":
+            lead = "Berikut ialah hartanah yang sepadan: " + "; ".join(lines) + "."
+        elif language == "zh":
+            lead = "以下是符合的房产：" + "；".join(lines) + "。"
+        else:
+            lead = "Here are matching listings: " + "; ".join(lines) + "."
+    else:
+        if language == "ms":
+            lead = f"Saya belum ada hartanah yang sepadan di {town}."
+        elif language == "zh":
+            lead = f"我这边暂时没有{town}的匹配房产。"
+        else:
+            lead = f"I do not have a matching listing in {town} yet."
+    from app.services.qualification_questions import next_qualification_question
+
+    role = str(collected.get("customer_category") or "buyer")
+    key, question = next_qualification_question(
+        role,
+        collected,
+        language or "en",
+        last_key=session.get("last_asked_field"),
+        advance=False,
+    )
+    if not question and not (collected.get("budget") or collected.get("buyer_budget") or collected.get("buyer_budget_grounded")):
+        question = {"ms": "Berapakah bajet anda?", "zh": "您的预算是多少？"}.get(language or "en", "What is your budget?")
+        key = "budget"
+    if question:
+        session["last_asked_field"] = key
+        session["qualification_last_key"] = key
+        session["qualification_active"] = True
+        return f"{lead} {question}".strip()
+    return lead
+
+
 def listing_reply_for_customer_words(
     own_words: str,
     *,
@@ -2011,6 +2077,25 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         listing_question = (not short_answer) and asks_for_listings and bool(
             collected_data.get("location") or collected_data.get("buyer_location")
         )
+        buyer_role = str(collected_data.get("customer_category") or session.get("persona_locked") or "").lower() in {"", "buyer"}
+        budget_already_given = bool(re.search(r"\b(?:rm|budget|bajet)\b|预算|令吉", customer_words.lower()))
+        if listing_question and buyer_role and not budget_already_given:
+            deterministic = _deterministic_listing_reply(
+                collected_data,
+                customer_lang,
+                session,
+            )
+            if deterministic:
+                session["pending_qualification_question"] = None
+                collected_data["introduced"] = True
+                session["introduced"] = True
+                session["collected_data"] = collected_data
+                return {
+                    "response": deterministic,
+                    "handover": False,
+                    "images_to_send": [],
+                    "updated_session": session,
+                }
         if intake_reply and not listing_question:
             collected_data["introduced"] = True
             session["introduced"] = True
