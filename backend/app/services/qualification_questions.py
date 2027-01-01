@@ -52,7 +52,11 @@ def _buyer_steps() -> List[dict]:
         },
         {
             "key": "listing_link",
-            "met": lambda c: bool(c.get("listing_link_answered")) or _filled(c, "property_of_interest"),
+            "met": lambda c: (
+                bool(c.get("listing_link_answered"))
+                or _filled(c, "property_of_interest")
+                or not c.get("unidentified_listing_ref")
+            ),
             "en": "Do you have a property link or screenshot to send?",
             "ms": "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?",
             "zh": "您有房产链接或截图可以发给我吗？",
@@ -630,23 +634,23 @@ def next_qualification_question(
             continue
         chosen = step
         break
-    if chosen is None and skip_once:
-        # The same field was just asked. Do not repeat it on the next turn.
-        collected["qualification_revisit_later"] = skip_once
-        collected.pop("qualification_skip_once", None)
-        return None, None
     if chosen is None:
-        revisited = set(collected.get("qualification_revisited") or [])
+        # Forward scan found nothing. Ask another missing field, never the one just asked.
         chosen = next(
             (
                 step for step in steps
                 if step["key"] not in skipped
                 and step["key"] not in declined_keys
-                and step["key"] not in revisited
+                and step["key"] != last_key
+                and step["key"] != skip_once
                 and not step["met"](collected)
             ),
             None,
         )
+    if chosen is None and skip_once:
+        collected["qualification_revisit_later"] = skip_once
+        collected.pop("qualification_skip_once", None)
+        return None, None
     if chosen is None:
         return None, None
     step = chosen
@@ -700,7 +704,7 @@ def qualification_turn(
             collected["company_name"] = " ".join(str(turn_text).split())[:120]
         session["collected_data"] = collected
         if session.get("qualification_done"):
-            return "Thanks, I have noted that."
+            return None
     if session.get("qualification_done"):
         return None
     role = (explicit_category or collected.get("customer_category") or "").strip().lower()
@@ -756,9 +760,6 @@ def qualification_turn(
         answer="" if filler else (turn_text or ""),
     )
     if not question:
-        if collected.get("qualification_revisit_later"):
-            session["qualification_active"] = True
-            return "Thanks, I have noted that."
         session["qualification_active"] = False
         session["qualification_done"] = True
         session.pop("qualification_last_key", None)

@@ -1915,6 +1915,12 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if explicit_category == "seller":
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
+    if re.search(
+        r"\b(?:listing|link|screenshot|saw your|this property|this land)\b|链接|截图",
+        own_words or raw_text or "",
+        re.IGNORECASE,
+    ):
+        collected_data["unidentified_listing_ref"] = True
     _restore_held_category(session, collected_data, raw_text)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
     # Persist every extracted field before the intake selector reads the session.
@@ -1961,11 +1967,23 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             or "？" in (own_words or raw_text or "")
             or re.search(r"\b(?:looking for|durian|listing|acre)\b", (own_words or raw_text or "").lower())
         )
-        short_answer = len(" ".join((own_words or raw_text or "").split()).split()) <= 4 and "?" not in (own_words or raw_text or "")
-        listing_question = (not short_answer) and bool(
-            "?" in (own_words or raw_text or "")
-            or "？" in (own_words or raw_text or "")
-            or re.search(r"\b(?:price|how much|listing|available|durian)\b", (own_words or raw_text or "").lower())
+        customer_words = own_words or raw_text or ""
+        short_answer = (
+            len(" ".join(customer_words.split()).split()) <= 4
+            and "?" not in customer_words
+            and "？" not in customer_words
+            and not re.search(r"[\u4e00-\u9fff]", customer_words)
+        )
+        asks_for_listings = bool(
+            "?" in customer_words
+            or "？" in customer_words
+            or re.search(
+                r"\b(?:price|how much|listing|available|durian|info|information)\b|介绍|资料|info|maklumat",
+                customer_words.lower(),
+            )
+        )
+        listing_question = (not short_answer) and asks_for_listings and bool(
+            collected_data.get("location") or collected_data.get("buyer_location")
         )
         if intake_reply and not listing_question:
             collected_data["introduced"] = True
@@ -2361,6 +2379,12 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # Model flags and promise prose do not qualify a handover. A finished
     # seller Turn-1 that only names land and a town still must not.
     qualified_now = hot_lead_qualified(current_role, collected_data, raw_text)
+    if current_role in {"agent", "broker"} and (
+        collected_data.get("company_name") or collected_data.get("ren_number")
+    ) and (
+        collected_data.get("location") or collected_data.get("property_type") or collected_data.get("budget")
+    ):
+        qualified_now = True
     handover_reason = None
     if this_turn_photo_no_match:
         handover_reason = "photo_no_match"
@@ -2545,11 +2569,17 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             response_text = " ".join(kept).strip()
 
     pending_question = session.pop("pending_qualification_question", None)
-    if pending_question and not handover and pending_question not in (response_text or ""):
-        if "?" not in (response_text or "") and "？" not in (response_text or ""):
-            response_text = f"{response_text} {pending_question}".strip()
-        elif "?" not in pending_question:
-            response_text = f"{response_text} {pending_question}".strip()
+    pending_is_ack = " ".join(str(pending_question or "").split()).lower() in {
+        "thanks, i have noted that.",
+        "thanks, noted.",
+        "thanks, i have noted those details.",
+    }
+    if pending_question and not handover and not pending_is_ack and pending_question not in (response_text or ""):
+        if "?" in pending_question or "？" in pending_question:
+            if "?" not in (response_text or "") and "？" not in (response_text or ""):
+                response_text = f"{response_text} {pending_question}".strip()
+        elif "?" not in (response_text or "") and "？" not in (response_text or ""):
+            response_text = f"{pending_question} {response_text}".strip()
 
     return {
         "response": response_text,

@@ -551,6 +551,12 @@ def run_scenario(
                                 "method": item.get("method") or "",
                                 "url": item.get("url") or "",
                             })
+                        elif item.get("kind") in {
+                            "question_suppressed",
+                            "empty_reply_fallback",
+                            "sanitizer_removed",
+                        }:
+                            extra_events.append(item.get("kind"))
                     _append_transcript(store, identity["conversation_id"], {
                         "content": str(turn.get("text") or ""),
                         "message_type": "incoming",

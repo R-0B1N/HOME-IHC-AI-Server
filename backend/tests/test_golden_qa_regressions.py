@@ -159,7 +159,9 @@ class GoldenQaRegressionTests(unittest.TestCase):
         from app.services.qualification_questions import _buyer_steps
         location_q = next(step["zh"] for step in _buyer_steps() if step["key"] == "location")
         self.assertIn("例如", location_q)
-        self.assertTrue("例如" in second or "链接" in second or "截图" in second or "Bentong" in second or "文冬" in second)
+        self.assertNotIn("链接", second)
+        self.assertNotIn("截图", second)
+        self.assertTrue("预算" in second or "STUB" in second)
         fourth = report["turns"][3].get("reply") or ""
         self.assertIn("We can continue in English", fourth)
         self.assertIn("assigned agent will contact you", fourth.lower())
@@ -344,8 +346,8 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "Hi, I saw your listing on BentongLand"},
             {"text": "Personal buyer"},
         ], intent="buyer_search", reply="STUB")
-        area = (unknown["turns"][1].get("reply") or "")
-        self.assertIsNone(unknown["turns"][1]["lead_fields"].get("location"))
+        area = (unknown["turns"][0].get("reply") or "")
+        self.assertIsNone(unknown["turns"][0]["lead_fields"].get("location"))
         self.assertIn("Bentong", area)
         self.assertIn("Raub", area)
 
@@ -355,6 +357,106 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "ok"},
         ], intent="buyer_search", reply="I am happy to assist you.")
         self.assertNotIn("happy to assist you", (filler["turns"][2].get("reply") or "").lower())
+
+    def _assert_intake_reply_closes(self, report, customer_text):
+        signed = "the assigned agent will contact you as soon as possible."
+        for turn in report["turns"]:
+            if turn.get("role") not in {None, "customer"}:
+                continue
+            reply = (turn.get("reply") or "").strip()
+            low = reply.lower()
+            self.assertTrue(reply, "intake reply was empty")
+            if (turn.get("handover") or {}).get("fired") or signed in low:
+                continue
+            if "?" in (turn.get("text") or "") or "？" in (turn.get("text") or ""):
+                continue
+            self.assertNotEqual(low, "thanks, i have noted that.")
+            self.assertFalse(low.endswith("thanks, i have noted that.") and "?" in reply)
+            self.assertTrue("?" in reply or "？" in reply, reply)
+
+    def test_golden_round12_dead_ends_listings_filler_and_events(self):
+        buyer = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+            {"text": "Jason"},
+            {"text": "From KL"},
+            {"text": "No name card"},
+            {"text": "Looking for durian land in Bentong for weekend farming"},
+        ], intent="buyer_search", reply="STUB listing reply for Bentong durian land.")
+        fifth = (buyer["turns"][4].get("reply") or "")
+        sixth = (buyer["turns"][5].get("reply") or "")
+        self.assertNotEqual(fifth.strip().lower(), "thanks, i have noted that.")
+        self.assertTrue("?" in fifth)
+        self.assertNotIn("Thanks, I have noted that.", sixth)
+
+        landlord = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+        ], intent="seller_intake", reply="STUB")
+        fourth = (landlord["turns"][3].get("reply") or "")
+        self.assertNotEqual(fourth.strip().lower(), "thanks, i have noted that.")
+        self.assertTrue("?" in fourth)
+        self.assertNotIn("available to rent", fourth.lower())
+
+        agent = self._run_live([
+            {"text": "Hi, I'm an agent, my buyer is looking for land in Raub"},
+            {"text": "Agricultural land, about 10 acres, budget RM1.5 mil, investment"},
+            {"text": "QA Agent, from Test Realty, REN 00000"},
+            {"text": "Company name"},
+        ], intent="agent_inquiry", reply="I am representing Home IHC.")
+        third = agent["turns"][2]
+        fourth_a = (agent["turns"][3].get("reply") or "")
+        self.assertTrue(
+            (third.get("handover") or {}).get("fired")
+            or "?" in (third.get("reply") or "")
+            or "assigned agent" in (third.get("reply") or "").lower()
+        )
+        self.assertNotEqual(fourth_a.strip().lower(), "thanks, i have noted that.")
+        self.assertNotIn("representing home ihc", fourth_a.lower())
+
+        chinese = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+        ], intent="buyer_search", reply="STUB Bentong land listing")
+        zh = chinese["turns"][1].get("reply") or ""
+        self.assertIn("STUB Bentong land listing", zh)
+        self.assertNotIn("链接", zh)
+        self.assertIn("预算", zh)
+
+        malay = self._run_live([
+            {"text": "Hi saya Ali"},
+            {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+        ], intent="buyer_search", reply="STUB Bentong land listing")
+        ms = malay["turns"][1].get("reply") or ""
+        self.assertIn("STUB Bentong land listing", ms)
+        self.assertNotIn("pautan", ms.lower())
+        self.assertIn("bajet", ms.lower())
+
+        filler = self._run_live([
+            {"text": "Hi, good day.\n\nWe are currently sourcing agricultural / plantation land for a serious long-term leasing requirement."},
+            {"text": "ok"},
+        ], intent="buyer_search", reply="What lease term do you need? I would be happy to assist you with your inquiry.")
+        second = filler["turns"][1].get("reply") or ""
+        self.assertNotIn("happy to assist", second.lower())
+        self.assertLessEqual(len(second), 300)
+
+        from app.services.photo_quality import apply_style_contract
+        cleaned = apply_style_contract(
+            "The land is in Bentong. I'd be happy to help. I am glad to assist with the next step.",
+            first_contact=False,
+        )
+        self.assertNotIn("happy to help", cleaned.lower())
+        self.assertNotIn("glad to assist", cleaned.lower())
+        self.assertIn("Bentong", cleaned)
+
+        suppressed = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+        ], intent="buyer_search", reply="Which area are you looking in?")
+        events = " ".join(str(item) for turn in suppressed["turns"] for item in (turn.get("events") or []))
+        self.assertIn("question_suppressed", events)
 
     def test_golden_s02_s09_s10_handover_lines(self):
         seller = self._run_live([

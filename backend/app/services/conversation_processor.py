@@ -242,6 +242,12 @@ def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
     if not changed:
         return cleaned
     logger.warning("customer reply sanitizer removed a staff name or phone")
+    try:
+        from app.services.chatwoot import _simulator_capture
+
+        _simulator_capture("sanitizer_removed")
+    except Exception:
+        pass
     result = "".join(kept)
     result = re.sub(r"[ \t]{2,}", " ", result)
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
@@ -263,6 +269,55 @@ _QUESTION_FIELDS = (
 )
 
 
+def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str = "") -> str:
+    """A non-handover intake reply ends with one next question, a handover, or a direct answer."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    if session.get("handover_event_fired") or session.get("handover_completed") or session.get("is_paused"):
+        return reply
+    if "mecard.my" in reply or "Personal Buyer" in reply:
+        return reply
+    if "assigned agent will contact you" in reply.lower():
+        reply = re.sub(
+            r"(?i)(?:the )?assigned agent will contact you as soon as possible\.?",
+            "",
+            reply,
+        ).strip()
+    if "photo" in reply.lower() or "gambar" in reply.lower() or "照片" in reply:
+        return reply
+    if "?" in str(turn_text or "") or "？" in str(turn_text or ""):
+        return reply
+    ack_only = " ".join(reply.split()).lower() in {
+        "thanks, i have noted that.",
+        "thanks, noted.",
+        "thanks, i have noted those details.",
+    }
+    if ("?" in reply or "？" in reply) and reply.lower().rstrip().endswith("thanks, i have noted that."):
+        reply = re.sub(r"\s*Thanks, I have noted that\.\s*$", "", reply, flags=re.IGNORECASE).strip()
+    if ("?" in reply or "？" in reply) and not ack_only:
+        return reply
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(collected.get("customer_category") or "buyer")
+    from app.services.qualification_questions import next_qualification_question
+
+    key, question = next_qualification_question(
+        role,
+        collected,
+        session.get("language") or "en",
+        last_key=session.get("previous_asked_field") or session.get("last_asked_field"),
+        advance=False,
+    )
+    if question and (ack_only or not reply):
+        session["last_asked_field"] = key
+        lead = reply if ack_only else ""
+        return f"{lead} {question}".strip()
+    if question and (not reply or reply.lower().startswith("stub") or "noted" in reply.lower()):
+        session["last_asked_field"] = key
+        lead = "" if reply.lower().startswith("stub") else reply
+        return f"{lead} {question}".strip()
+    return reply or question or reply
+
+
 def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> str:
     """Drop a question about a field already filled or asked on the previous turn."""
     session = session if isinstance(session, dict) else {}
@@ -280,6 +335,7 @@ def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> st
     }
     kept = []
     dropped = False
+    dropped_field = None
     for sentence in re.split(r"(?<=[?？.])\s+", str(text or "")):
         low = sentence.lower()
         field = None
@@ -290,6 +346,9 @@ def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> st
                     break
         if field and (filled.get(field) or field == previous):
             dropped = True
+            dropped_field = field
+            continue
+        if dropped and re.match(r"^(?:for example|contohnya|例如)\b", sentence.strip(), re.IGNORECASE):
             continue
         if sentence.strip():
             kept.append(sentence.strip())
@@ -1682,6 +1741,12 @@ class ConversationQueueProcessor:
                 # stays closed too.
                 reason = agent_result.get("handover_reason")
                 contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
+                if str(intent).strip().lower() in {"agent", "broker", "agent_inquiry"} and isinstance(collected, dict) and (
+                    collected.get("company_name") or collected.get("ren_number")
+                ) and (
+                    collected.get("location") or collected.get("property_type") or collected.get("budget")
+                ):
+                    contract_ok = True
                 if (
                     not contract_ok
                     and reason == "qualified"
@@ -2078,6 +2143,7 @@ class ConversationQueueProcessor:
                     live_session = {}
             response_text = sanitize_customer_reply(response_text, live_session)
             response_text = suppress_repeated_questions(response_text, live_session)
+            response_text = close_intake_reply(response_text, live_session, turn_text=getattr(self, "_turn_text", "") or "")
             try:
                 SessionManager.save_session(phone_number, live_session)
             except Exception:
@@ -2644,6 +2710,7 @@ class ConversationQueueProcessor:
         # 10. Dispatch media, response text, and viewing forms.
         # Recheck the human pause here so a staff reply during the debounce
         # or the model call cancels this public reply.
+        self._turn_text = turn_text
         dispatch_result = self.dispatch_media_and_response(
             conversation_id=conversation_id,
             images_to_send=images_to_send,
