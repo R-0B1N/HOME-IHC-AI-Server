@@ -970,13 +970,34 @@ class LeadHandoverService:
                 winner = top_candidates[0]
                 verified = self._assign_verified(conversation_id, winner.get("agent"))
                 if not verified:
-                    return self._diagnostic_result(
-                        conversation_id,
-                        "assignment_failed",
-                        winner["score"],
-                        admin_only=admin_only,
-                        candidate_name=winner["name"],
+                    # Assignment failed after a specialist matched. Alert the
+                    # same fallback list as a no-match handover, once per conversation.
+                    failed = self._alert_admins_no_specialist(
+                        conversation_id=conversation_id,
+                        reason="assignment_failed",
+                        score=winner["score"],
+                        db=db,
+                        customer_name=customer_name,
+                        customer_phone=customer_phone,
+                        intent=intent,
+                        location=location,
+                        property_type=property_type,
+                        budget=budget,
+                        conversation_summary=conversation_summary,
+                        cw_link=cw_link,
+                        inbox_id=inbox_id,
+                        template_phone_number_id=template_phone_number_id,
+                        customer_told_unit_check=customer_told_unit_check,
+                        handover_active=True,
+                        alert_already_sent=alert_already_sent or admin_alert_recorded(conversation_id),
+                        whatsapp_username=whatsapp_username,
                     )
+                    failed["status"] = "assignment_failed"
+                    failed["routing_reason"] = "assignment_failed"
+                    failed["diagnostic"] = (
+                        f"Candidate {winner['name']} was not assigned in Chatwoot."
+                    )
+                    return failed
                 routed_targets.append({
                     "phone": winner["phone"],
                     "name": winner["name"],

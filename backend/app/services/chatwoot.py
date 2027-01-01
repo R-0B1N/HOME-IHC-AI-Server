@@ -170,10 +170,37 @@ def _simulator_http_active() -> bool:
     return capture_events.get() is not None
 
 
+def _sim_agents_payload():
+    """Chatwoot /agents stand-in from local users. Never calls the network."""
+    agents = []
+    try:
+        from app.db.models import SessionLocal, User
+
+        db = SessionLocal()
+        try:
+            rows = db.query(User).filter(User.is_active == True).all()
+            for index, user in enumerate(rows, start=1):
+                email = str(getattr(user, "email", None) or "").strip()
+                if not email:
+                    continue
+                agents.append({
+                    "id": index,
+                    "name": str(getattr(user, "full_name", None) or getattr(user, "username", None) or "test"),
+                    "email": email,
+                })
+        finally:
+            db.close()
+    except Exception:
+        agents = []
+    if not any(item.get("id") == 1 for item in agents):
+        agents.insert(0, {"id": 1, "name": "test", "email": "test@example.com"})
+    return agents
+
+
 def _captured_payload(url: str):
     path = str(url or "")
     if path.rstrip("/").endswith("/agents") or "/agents?" in path:
-        return []
+        return _sim_agents_payload()
     if "/messages" in path and "/conversations/" in path:
         return {"payload": []}
     if "/contacts/search" in path or path.rstrip("/").endswith("/contacts"):

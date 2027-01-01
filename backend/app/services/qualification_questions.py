@@ -474,12 +474,55 @@ def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str)
     if last_key == "property_type" and not _filled(collected, "property_type"):
         collected["property_type"] = raw[:200]
     low = raw.lower()
-    if last_key == "employer" and not any(word in low for word in ("company", "employer", "work", "syarikat", "公司")):
+    if last_key == "employer" and any(word in low for word in ("move in", "january", "pax", "year")):
         answers.pop("employer", None)
     elif last_key == "location" and not _filled(collected, "location"):
         collected["location"] = raw[:200]
     if last_key == "monthly_budget" and not _filled(collected, "rent_budget", "budget"):
         collected["rent_budget"] = raw[:80]
+
+
+_DECLINED = (
+    "no name card", "no card", "no screenshot", "no link", "don't have", "dont have",
+    "do not have", "none", "no", "tidak", "没有", "沒有",
+)
+
+
+def _declined(text: str) -> bool:
+    low = " ".join(str(text or "").split()).lower()
+    return low in _DECLINED or any(low.startswith(item) for item in ("no name card", "no card", "no screenshot", "no link"))
+
+
+def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) -> None:
+    """Fill the field that was just asked, including a short or declined answer."""
+    raw = " ".join(str(text or "").split())
+    if not last_key or not raw:
+        return
+    if _declined(raw):
+        collected.setdefault("qualification_declined", [])
+        if last_key not in collected["qualification_declined"]:
+            collected["qualification_declined"].append(last_key)
+        if last_key == "listing_link":
+            collected["listing_link_answered"] = True
+        elif last_key == "agency":
+            collected["company_name"] = "declined"
+        elif last_key in {"agency_card", "ren"}:
+            collected["agency_card_answered"] = True
+        elif last_key == "name":
+            collected["name"] = collected.get("name") or "declined"
+        return
+    if last_key == "listing_link":
+        collected["listing_link_answered"] = True
+        collected["property_of_interest"] = raw[:200]
+    elif last_key == "agency":
+        collected["company_name"] = raw[:120]
+    elif last_key == "name" and not _filled(collected, "name"):
+        collected["name"] = raw[:80]
+    elif last_key == "location" and not _filled(collected, "location"):
+        collected["location"] = raw[:120]
+    elif last_key == "agency_card":
+        collected["agency_card_answered"] = True
+        collected["agency_card"] = raw[:120]
 
 
 def _note_unanswered(collected: dict, last_key: Optional[str]) -> None:
@@ -520,6 +563,7 @@ def next_qualification_question(
     """The next single question, or None when every step is filled or skipped."""
     collected = collected if isinstance(collected, dict) else {}
     if advance:
+        _absorb_asked_answer(collected, last_key, answer)
         _remember_tenant_answer(collected, last_key, answer)
         role_now = (role or "").strip().lower()
         if role_now in {"tenant", "renter"}:
@@ -527,40 +571,55 @@ def next_qualification_question(
         if role_now == "landlord":
             _remember_landlord_answer(collected, answer)
         asked = next((step for step in _steps_for(role, collected) if step["key"] == last_key), None)
-        if last_key and asked and not asked["met"](collected):
-            # Same field is not asked again on the next turn. Revisit once later.
-            asks = collected.setdefault("qualification_asks", {})
-            asks[last_key] = int(asks.get(last_key) or 0) + 1
-            if asks[last_key] < 2:
-                deferred = collected.setdefault("qualification_deferred", [])
-                if last_key not in deferred:
-                    deferred.append(last_key)
-                collected["qualification_deferred_now"] = True
-            else:
-                _note_unanswered(collected, last_key)
-                deferred = collected.get("qualification_deferred") or []
-                if last_key in deferred:
-                    deferred.remove(last_key)
-        else:
-            _note_unanswered(collected, last_key)
+        declined = last_key in (collected.get("qualification_declined") or [])
+        if last_key and asked and not asked["met"](collected) and not declined:
+            # Same field asked on the previous turn and still empty: move forward once.
+            collected["qualification_skip_once"] = last_key
+            collected["qualification_deferred_now"] = True
+        elif last_key and asked and asked["met"](collected):
+            collected.pop("qualification_skip_once", None)
     skipped = set(collected.get("qualification_skipped") or [])
-    for step in _steps_for(role, collected):
-        if step["key"] in skipped:
+    declined_keys = set(collected.get("qualification_declined") or [])
+    steps = _steps_for(role, collected)
+    skip_once = collected.get("qualification_skip_once")
+    ordered = list(steps)
+    if last_key:
+        keys = [step["key"] for step in steps]
+        if last_key in keys:
+            ordered = steps[keys.index(last_key) + 1:]
+    chosen = None
+    for step in ordered:
+        if step["key"] in skipped or step["key"] in declined_keys:
             continue
         if step["met"](collected):
             continue
-        deferred = collected.get("qualification_deferred") or []
-        if step["key"] in deferred:
-            later = [
-                other for other in _steps_for(role, collected)
-                if other["key"] != step["key"]
-                and other["key"] not in skipped
-                and other["key"] not in deferred
-                and not other["met"](collected)
-            ]
-            if later:
-                continue
-            deferred.remove(step["key"])
+        if skip_once and step["key"] == skip_once:
+            continue
+        chosen = step
+        break
+    if chosen is None and skip_once:
+        chosen = next((step for step in steps if step["key"] == skip_once and not step["met"](collected)), None)
+        if chosen:
+            collected.pop("qualification_skip_once", None)
+            collected.setdefault("qualification_revisited", [])
+            if skip_once not in collected["qualification_revisited"]:
+                collected["qualification_revisited"].append(skip_once)
+    if chosen is None:
+        revisited = set(collected.get("qualification_revisited") or [])
+        chosen = next(
+            (
+                step for step in steps
+                if step["key"] not in skipped
+                and step["key"] not in declined_keys
+                and step["key"] not in revisited
+                and not step["met"](collected)
+            ),
+            None,
+        )
+    if chosen is None:
+        return None, None
+    step = chosen
+    if True:
         from app.services.canned_lines import line
 
         role_key = (role or "buyer").strip().lower()
@@ -618,7 +677,8 @@ def qualification_turn(
     if role not in {"buyer", "seller", "owner", "landlord", "agent", "broker", "tenant"}:
         return None
     last_key = session.get("qualification_last_key")
-    filler = " ".join(str(turn_text or "").split()).lower() in {
+    low_turn = " ".join(str(turn_text or "").split()).lower()
+    filler = low_turn in {
         "sure", "ok", "okay", "yes", "ya", "yup", "no", "thanks", "thank you",
     }
     key, question = next_qualification_question(
