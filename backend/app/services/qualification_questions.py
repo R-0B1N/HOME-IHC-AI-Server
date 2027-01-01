@@ -730,6 +730,20 @@ def qualification_turn(
             return None
     if session.get("qualification_done"):
         return None
+    agri_blob = " ".join(
+        str(part or "")
+        for part in (
+            turn_text,
+            collected.get("property_type"),
+            collected.get("buyer_property_type"),
+            collected.get("land_category"),
+        )
+    ).lower()
+    if any(word in agri_blob for word in ("agricultural", "plantation", "ladang", "种植", "pertanian")):
+        answers = collected.setdefault("tenant_answers", {})
+        answers.setdefault("land_type", "agricultural")
+        answers.setdefault("land_use", "agricultural")
+        collected["property_type"] = collected.get("property_type") or "Agricultural land"
     role = (explicit_category or collected.get("customer_category") or "").strip().lower()
     if role == "renter":
         role = "tenant"
