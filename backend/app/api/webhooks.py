@@ -30,6 +30,22 @@ REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=0)
 
 CHATWOOT_WEBHOOK_SECRET = os.getenv("CHATWOOT_WEBHOOK_SECRET")
+
+
+def chatwoot_signed_bytes(raw_body: bytes, timestamp: str | None) -> bytes:
+    """Bytes Chatwoot signs. A timestamp signs ``{timestamp}.{body}``; otherwise the raw body."""
+    if timestamp:
+        return f"{timestamp}.".encode("utf-8") + raw_body
+    return raw_body
+
+
+def chatwoot_signature_hex(secret: str, raw_body: bytes, timestamp: str | None) -> str:
+    """Hex HMAC-SHA256 the webhook verifier accepts for this body and timestamp."""
+    return hmac.new(
+        secret.encode("utf-8"),
+        chatwoot_signed_bytes(raw_body, timestamp),
+        hashlib.sha256,
+    ).hexdigest()
 WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
 TIMEOUT_SECONDS = 10
@@ -143,18 +159,9 @@ async def chatwoot_webhook(request: Request):
             
         import base64
         timestamp = request.headers.get("X-Chatwoot-Timestamp")
-        
-        # Chatwoot v4.x signs "#{timestamp}.#{body}"
-        if timestamp:
-            signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
-        else:
-            signed_payload = raw_body
+        signed_payload = chatwoot_signed_bytes(raw_body, timestamp)
 
-        expected_hex = hmac.new(
-            CHATWOOT_WEBHOOK_SECRET.encode('utf-8'),
-            signed_payload,
-            hashlib.sha256
-        ).hexdigest()
+        expected_hex = chatwoot_signature_hex(CHATWOOT_WEBHOOK_SECRET, raw_body, timestamp)
         
         expected_b64 = base64.b64encode(hmac.new(
             CHATWOOT_WEBHOOK_SECRET.encode('utf-8'),

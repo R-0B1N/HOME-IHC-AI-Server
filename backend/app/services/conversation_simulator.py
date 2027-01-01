@@ -278,6 +278,12 @@ def _markdown(report: Dict[str, Any]) -> str:
             lines.append(turn["text"])
         lines.append("")
         lines.append(f"Outcome: {turn.get('outcome')}")
+        if turn.get("webhook_status"):
+            lines.append(f"Webhook: {turn.get('webhook_status')}")
+        if turn.get("webhook_reason"):
+            lines.append(f"Webhook reason: {turn.get('webhook_reason')}")
+        if turn.get("skip_reason"):
+            lines.append(f"Skip reason: {turn.get('skip_reason')}")
         if turn.get("reply"):
             lines.append("")
             lines.append(turn["reply"])
@@ -368,7 +374,6 @@ def run_scenario(
     dispatch_patch = patch.object(LeadHandoverService, "dispatch", _recording_dispatch)
     dispatch_patch.start()
     report_turns = []
-    message_id = 1
     try:
         for turn in (scenario or {}).get("turns") or []:
             started = time.perf_counter()
@@ -378,6 +383,8 @@ def run_scenario(
             labels: List[str] = []
             extra_events: List[Any] = []
             vision_reads = 0
+            webhook_result = None
+            processed = None
             if role in {"advance", "advance_minutes"}:
                 minutes = turn.get("minutes")
                 if minutes is None:
@@ -397,8 +404,7 @@ def run_scenario(
                 outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else role
                 extra_events.append(role)
             else:
-                payload = _payload(identity, turn, message_id, images)
-                message_id += 1
+                payload = _payload(identity, turn, _next_message_id(), images)
                 webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
                 outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else "unknown"
                 if role in {"agent", "human", "staff"}:
@@ -486,11 +492,27 @@ def run_scenario(
             )
             captured_handover["result"] = None
             captured_handover["note"] = None
+            webhook_status = None
+            webhook_reason = ""
+            if isinstance(webhook_result, dict):
+                webhook_status = webhook_result.get("status")
+                webhook_reason = str(webhook_result.get("reason") or "")
+            processor_reason = ""
+            if isinstance(processed, dict):
+                processor_reason = str(processed.get("reason") or "")
+            skip_reason = None
+            if outcome in {"skipped", "skipped_paused", "error"} and processor_reason:
+                skip_reason = processor_reason
+            elif webhook_status in {"skipped", "ignored"}:
+                skip_reason = webhook_reason or str(webhook_status)
             report_turns.append({
                 "index": len(report_turns) + 1,
                 "role": role,
                 "text": str(turn.get("text") or ""),
                 "outcome": outcome,
+                "skip_reason": skip_reason,
+                "webhook_status": webhook_status,
+                "webhook_reason": webhook_reason or None,
                 "reply": reply,
                 "labels": labels,
                 "events": extra_events,
@@ -536,11 +558,42 @@ def _session_factory():
     return SessionLocal
 
 
+def _next_message_id() -> int:
+    """A Chatwoot message id that is not reused by the next simulator run.
+
+    The webhook debounce key is the message id alone, so ids that restart at 1
+    make a later run look like a duplicate for five minutes.
+    """
+    message_id = uuid.uuid4().int % 10**15
+    return message_id or 1
+
+
+class _CaseInsensitiveHeaders(dict):
+    """request.headers.get in the webhook is case-insensitive. Match that."""
+
+    def get(self, key, default=None):
+        wanted = str(key).lower()
+        for existing, value in self.items():
+            if str(existing).lower() == wanted:
+                return value
+        return default
+
+
 def _request(payload: Dict[str, Any]):
     raw = json.dumps(payload).encode("utf-8")
+    headers = _CaseInsensitiveHeaders()
+    from app.api import webhooks as webhooks_module
+
+    secret = webhooks_module.CHATWOOT_WEBHOOK_SECRET
+    if secret:
+        timestamp = str(int(time.time()))
+        signature = webhooks_module.chatwoot_signature_hex(secret, raw, timestamp)
+        headers["X-Chatwoot-Signature"] = f"sha256={signature}"
+        headers["X-Chatwoot-Timestamp"] = timestamp
 
     class _Request:
-        headers = {}
+        def __init__(self):
+            self.headers = headers
 
         async def body(self):
             return raw
