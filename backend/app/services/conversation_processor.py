@@ -2308,24 +2308,15 @@ class ConversationQueueProcessor:
             except Exception:
                 pass
 
-        # If handover occurred, ensure customer response explicitly introduces the assigned specialist
-        if handover_initiated and assigned_agent_name:
-            display_name = session.get("collected_data", {}).get("name") or contact_name
-            agent_mention = f"{assigned_agent_name} ({assigned_agent_phone})" if assigned_agent_phone else assigned_agent_name
-            if assigned_agent_name.lower() not in (response_text or "").lower():
-                from app.services.phase0_flags import signed_handover_wording_enabled
-
-                if signed_handover_wording_enabled():
-                    closing_note = (
-                        f"\n\nThank you, {display_name}. "
-                        f"The assigned agent ({agent_mention}) will contact you as soon as possible."
-                    )
-                else:
-                    closing_note = (
-                        f"\n\nThank you, {display_name}! 😊 We have connected your request with our senior specialist "
-                        f"{agent_mention}, who will assist you directly."
-                    )
-                response_text = (response_text or "").rstrip() + closing_note
+        # Assignee name and phone stay in the private note. The customer hears
+        # the signed handover line once, with no further qualification question.
+        photo_handover_turn = bool(
+            photo_no_match
+            or (handover_result or {}).get("reason") == "photo_no_match"
+            or agent_result.get("handover_reason") == "photo_no_match"
+        )
+        if (handover_initiated or bool(agent_result.get("handover"))) and not photo_handover_turn:
+            response_text = "The assigned agent will contact you as soon as possible."
 
         from app.services.photo_quality import apply_style_contract, guard_unbacked_photo_promise
 

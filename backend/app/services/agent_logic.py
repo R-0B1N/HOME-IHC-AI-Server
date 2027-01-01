@@ -1289,6 +1289,51 @@ def guard_own_staff_phone_reply(
     return _SIGN_FOLLOWUP.get(language, _SIGN_FOLLOWUP["en"])
 
 
+def _simple_post_handover_answer(text: str, language: str, collected: dict, session: dict):
+    """Brief factual answer after handover, or None when the agent must take it."""
+    raw = (text or "").lower()
+    complicated = (
+        "negotiat", "runding", "discount", "harga boleh", "pricing advice", "should i offer",
+        "legal", "lawyer", "loan", "pinjaman", "mortgage", "guaman",
+        "viewing", "schedule", "appointment", "tengok rumah", "lawat",
+        "commission", "komisen",
+    )
+    if any(word in raw for word in complicated):
+        return None
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    if any(word in raw for word in ("office hour", "opening hour", "what time", "buka", "waktu pejabat", "营业")):
+        return {
+            "en": "The office is open Monday to Friday, 9am to 6pm.",
+            "ms": "Pejabat dibuka Isnin hingga Jumaat, 9 pagi hingga 6 petang.",
+            "zh": "办公室星期一至星期五，早上9点至傍晚6点开放。",
+        }[lang]
+    if any(word in raw for word in ("still available", "masih ada", "还在吗", "available")):
+        title = ((session or {}).get("interested_property") or {}).get("title")
+        if not title:
+            return None
+        return {
+            "en": f"{title} is the listing already discussed.",
+            "ms": f"{title} ialah hartanah yang telah dibincangkan.",
+            "zh": f"{title}是已经讨论过的房产。",
+        }[lang]
+    if any(word in raw for word in ("where is", "which area", "location", "kawasan", "lokasi", "在哪里", "地区")):
+        place = (collected or {}).get("location") or (collected or {}).get("buyer_location")
+        if not place:
+            return None
+        return {
+            "en": f"The area already discussed is {place}.",
+            "ms": f"Kawasan yang telah dibincangkan ialah {place}.",
+            "zh": f"已经讨论过的地区是{place}。",
+        }[lang]
+    if any(word in raw for word in ("document", "dokumen", "文件", "what do i need", "apa yang perlu")):
+        return {
+            "en": "Typically a copy of the IC and proof of income.",
+            "ms": "Biasanya salinan IC dan bukti pendapatan.",
+            "zh": "通常需要身份证副本和收入证明。",
+        }[lang]
+    return None
+
+
 def _restore_held_category(session: dict, collected: dict, text: str) -> None:
     """A classifier label must not replace a role the customer already stated."""
     from app.services.role_contract import assess_turn, own_landlord_rent
@@ -1299,9 +1344,9 @@ def _restore_held_category(session: dict, collected: dict, text: str) -> None:
     role = assess_turn(text).get("role")
     if role not in {"none", "", "ambiguous"}:
         return
-    kept = "renter" if prior in {"tenant", "renter"} else prior
+    kept = "tenant" if prior in {"tenant", "renter"} else prior
     collected["customer_category"] = kept
-    session["current_agent"] = "RENTER" if kept == "renter" else kept.upper()
+    session["current_agent"] = "RENTER" if kept == "tenant" else kept.upper()
     if kept == "landlord":
         rent = own_landlord_rent(text)
         if rent:
@@ -1316,8 +1361,10 @@ def _drop_invented_place_and_budget(collected: dict, text: str) -> None:
     if re.search(r"anywhere in malaysia|anywhere|seluruh malaysia", raw):
         for key in ("location", "buyer_location", "current_location"):
             value = str(collected.get(key) or "")
-            if value and value.lower() not in raw:
+            if not value or value.lower() not in raw:
                 collected[key] = "any"
+        if not collected.get("location"):
+            collected["location"] = "any"
     if re.search(r"\bnegotiable\b", raw) and not re.search(r"\brm\s*\d", raw):
         for key in ("budget", "buyer_budget", "rent_budget"):
             value = str(collected.get(key) or "")
@@ -1355,7 +1402,7 @@ def _record_sign_enquiry(session, collected_data, raw_text, images, sign_contact
         session["current_agent"] = prior.upper() if prior != "renter" else "RENTER"
         return
     if advert["rental"]:
-        collected_data["customer_category"] = "renter"
+        collected_data["customer_category"] = "tenant"
         session["current_agent"] = "RENTER"
         session.setdefault("renter_track", {})["status"] = "active"
         if not earned:
@@ -1389,10 +1436,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         "sure", "ok", "okay", "yes", "ya", "yup",
     }
     history_l = (conversation_history or "").lower()
-    if filler_now and ("photo" in history_l or "picture" in history_l or "gambar" in history_l):
+    photo_offer = bool(re.search(r"\b(?:send|share).{0,20}\b(?:photo|picture|gambar)\b|\bcan i send\b", (own_words or "").lower()))
+    if photo_offer or (filler_now and ("photo" in history_l or "picture" in history_l or "gambar" in history_l)):
         session["collected_data"] = collected_data
         return {
-            "response": "Please send the photo when you are ready.",
+            "response": "Yes, please send the photo.",
             "handover": False,
             "images_to_send": [],
             "updated_session": session,
@@ -1469,8 +1517,20 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                     "images_to_send": [],
                     "updated_session": session,
                 }
+            # Nick, 1 Jan 2027: after handover, a simple factual question gets a
+            # brief answer in the customer's language and nothing else.
+            # Negotiation, pricing advice, legal or loan specifics, viewing
+            # scheduling, and anything that needs the agent get only the signed line.
+            # The assignee name and phone stay out of the customer reply.
+            answer_lang = customer_lang
+            detected = detect_customer_language(raw_text)
+            if re.search(r"\b(?:pejabat|buka|runding|pukul)\b", raw_lower):
+                detected = "ms"
+            if detected in {"ms", "zh"} and not session.get("language_locked"):
+                answer_lang = detected
+            simple = _simple_post_handover_answer(raw_text, answer_lang, collected_data, session)
             return {
-                "response": "The assigned agent will contact you as soon as possible.",
+                "response": simple or "The assigned agent will contact you as soon as possible.",
                 "handover": False,
                 "promises_handover": False,
                 "post_handover_concierge": True,
@@ -1811,7 +1871,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             collected_data["customer_category"] = "agent"
             session["current_agent"] = "AGENT"
         elif keep_renter and not is_explicit_buy(own_words):
-            collected_data["customer_category"] = "renter"
+            collected_data["customer_category"] = "tenant"
             session["current_agent"] = "RENTER"
             session.setdefault("renter_track", {})["status"] = "active"
         else:

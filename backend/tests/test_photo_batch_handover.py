@@ -100,7 +100,7 @@ class BatchSignReplyTests(unittest.TestCase):
         self.assertTrue(any("photo_no_match armed reason=" in line for line in logs.output))
         self.assertEqual(
             result["updated_session"]["collected_data"].get("customer_category"),
-            "renter",
+            "tenant",
         )
     def test_copy_has_no_internal_line_wording(self):
         for language, needle in (("en", "Thanks for the image"), ("ms", "Terima kasih"), ("zh", "谢谢您")):

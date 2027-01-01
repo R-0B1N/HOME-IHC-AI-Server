@@ -162,7 +162,7 @@ class Conv238Orchestration(unittest.TestCase):
 
         rent = self._persona("I want to rent the shop in Bentong.")
         rent_data = rent["updated_session"]["collected_data"]
-        self.assertEqual(rent_data.get("customer_category"), "renter")
+        self.assertEqual(rent_data.get("customer_category"), "tenant")
         self.assertFalse(rent.get("handover"))
         self.assertFalse(rent_data.get("rent_budget_grounded"))
 
