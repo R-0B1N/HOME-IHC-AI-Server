@@ -632,6 +632,19 @@ def next_qualification_question(
             continue
         if last_key and step["key"] == last_key and collected.get("qualification_deferred_now"):
             continue
+        if (
+            step["key"] == "asking_price"
+            and "rent" in str(step.get("en") or "").lower()
+            and collected.get("rent_asked_once")
+            and not collected.get("rent_final_attempt")
+        ):
+            if last_key == "asking_price":
+                continue
+            collected["rent_final_attempt"] = True
+            step = dict(step)
+            step["en"] = "What monthly rent do you expect? For example RM2,500/month."
+            step["ms"] = "Berapakah sewa bulanan yang anda jangkakan? Contohnya RM2,500 sebulan."
+            step["zh"] = "您预期的每月租金是多少？例如每月RM2,500。"
         chosen = step
         break
     if chosen is None:
@@ -654,6 +667,16 @@ def next_qualification_question(
     if chosen is None:
         return None, None
     step = chosen
+    if (
+        step["key"] == "asking_price"
+        and "rent" in str(step.get("en") or "").lower()
+        and collected.get("rent_asked_once")
+    ):
+        step = dict(step)
+        step["en"] = "What monthly rent do you expect? For example RM2,500/month."
+        step["ms"] = "Berapakah sewa bulanan yang anda jangkakan? Contohnya RM2,500 sebulan."
+        step["zh"] = "您预期的每月租金是多少？例如每月RM2,500。"
+        collected["rent_final_attempt"] = True
     if True:
         from app.services.canned_lines import line
 
@@ -772,7 +795,7 @@ def qualification_turn(
             collected.pop("location", None)
             collected.pop("buyer_location", None)
     asked_before = [str(item).strip() for item in (session.get("asked_question_texts") or [])]
-    if question.strip() in asked_before:
+    if question.strip() in asked_before and "RM2,500" not in question:
         from app.services.conversation_processor import _rephrase_question
 
         question = _rephrase_question(key, language, question)
@@ -780,6 +803,8 @@ def qualification_turn(
     session.setdefault("asked_question_texts", [])
     if question not in session["asked_question_texts"]:
         session["asked_question_texts"].append(question)
+    if key == "asking_price":
+        collected["rent_asked_once"] = True
     session["qualification_last_key"] = key
     session["last_asked_field"] = key
     if key == "location":
