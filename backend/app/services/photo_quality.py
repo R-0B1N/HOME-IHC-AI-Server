@@ -57,9 +57,10 @@ _LISTING_PHOTO = re.compile(
 )
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?？！])\s+")
 _FILLER_CLOSER = re.compile(
-    r"^(?:please\s+let\s+me\s+know\s+if|please\s+feel\s+free|feel\s+free\s+to|"
+    r"(?:please\s+let\s+me\s+know\s+if|please\s+feel\s+free|feel\s+free\s+to|"
     r"don'?t\s+hesitate|do\s+not\s+hesitate|let\s+me\s+know\s+if\s+you|"
-    r"if\s+there(?:'s|\s+is)\s+anything\s+else|happy\s+to\s+(?:help|assist)(?:\s+you|\s+further)?|"
+    r"if\s+there(?:'s|\s+is)\s+anything\s+else|"
+    r"(?:i(?:'d| would)?\s+be\s+)?(?:happy|glad)\s+to\s+(?:help|assist)|"
     r"in\s+the\s+meantime,\s+please)",
     re.IGNORECASE,
 )
@@ -194,7 +195,7 @@ def apply_style_contract(
     first_contact: bool = False,
     preserve: bool = False,
     max_sentences: int = 3,
-    max_chars: int = 320,
+    max_chars: int = 300,
 ) -> str:
     """
     2–3 short sentences, one question, no repeated name greeting, no filler closer.
@@ -229,6 +230,11 @@ def apply_style_contract(
     while len(kept) > 1 and len(" ".join(kept)) > max_chars:
         kept.pop()
     cleaned = " ".join(kept).strip()
+    cleaned = re.sub(r"\s+([,.!?])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip(" ,;")
+    if len(cleaned) > max_chars:
+        cut = cleaned[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;")
+        cleaned = cut or cleaned[:max_chars]
     if not cleaned:
         return TEXT_TURN_NEUTRAL["en"]
     return cleaned

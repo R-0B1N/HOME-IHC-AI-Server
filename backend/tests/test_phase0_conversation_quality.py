@@ -287,7 +287,7 @@ class StyleTests(unittest.TestCase):
         self.assertNotIn("Please let me know", cleaned)
         self.assertLessEqual(cleaned.count("?") + cleaned.count("？"), 1)
         self.assertLessEqual(len([part for part in cleaned.split(".") if part.strip()]), 4)
-        self.assertLessEqual(len(cleaned), 320)
+        self.assertLessEqual(len(cleaned), 300)
 
     def test_first_reply_may_greet(self):
         raw = "Hi Aina! I can help you sell the house. Which area is it in?"
