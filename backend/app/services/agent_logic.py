@@ -27,6 +27,7 @@ from app.services.role_contract import (
     sanitize_unverified_reply,
     seller_is_earned,
     stated_towns,
+    stated_type,
     UNVERIFIED_REPLY_FALLBACK,
 )
 from app.services.db_services import (
@@ -1904,6 +1905,21 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # One intake question per turn. Starts when a category is chosen and
     # continues until each item has been answered or skipped.
     photo_turn_for_intake = bool(images) or "[photo shows:" in (raw_text or "").lower()
+    status_question = bool(re.search(
+        r"\b(?:any update|any news|status update|what'?s the status)\b",
+        (own_words or raw_text or "").lower(),
+    ))
+    if status_question:
+        brief = "I have noted your enquiry. I will update you here when there is news."
+        if session.get("handover_completed"):
+            brief = signed_customer_line(customer_lang)
+        session["collected_data"] = collected_data
+        return {
+            "response": brief,
+            "handover": False,
+            "images_to_send": [],
+            "updated_session": session,
+        }
     if not photo_turn_for_intake and not is_explicit_handover_request(own_words or raw_text):
         from app.services.qualification_questions import qualification_turn
 
@@ -1914,7 +1930,14 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             customer_lang,
             turn_text=raw_text,
         )
-        if intake_reply:
+        describes_property = bool(
+            stated_towns(own_words or raw_text)
+            or stated_type(own_words or raw_text)
+            or "?" in (own_words or raw_text or "")
+            or "？" in (own_words or raw_text or "")
+            or re.search(r"\b(?:looking for|durian|listing|acre)\b", (own_words or raw_text or "").lower())
+        )
+        if intake_reply and not describes_property:
             collected_data["introduced"] = True
             session["introduced"] = True
             session["collected_data"] = collected_data
@@ -1927,6 +1950,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 "images_to_send": [],
                 "updated_session": session,
             }
+        if intake_reply:
+            session["pending_qualification_question"] = intake_reply
 
     # Step 1: Customer Ingress without prior introduction, category, or property info -> Greet & present Step 2 categories
     has_assistant_in_history = bool(
@@ -2461,6 +2486,15 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         handover_reason = None
         promises_handover = False
         handover_promised = False
+
+    pending_question = session.pop("pending_qualification_question", None)
+    if (
+        pending_question
+        and not handover
+        and "?" not in (response_text or "")
+        and "？" not in (response_text or "")
+    ):
+        response_text = f"{response_text} {pending_question}".strip()
 
     return {
         "response": response_text,

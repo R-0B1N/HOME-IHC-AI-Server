@@ -773,6 +773,9 @@ class QaRerunRegressionTests(unittest.TestCase):
         self.assertTrue(alerts)
         self.assertTrue(all(str(item.get("recipient") or "").startswith("…") or "*" in str(item.get("recipient") or "") for item in alerts))
         self.assertNotIn("0000000111", str(turns[1]))
+        routing = [event for event in turns[1].get("events") or [] if isinstance(event, dict) and event.get("event") == "alert_routing"]
+        self.assertTrue(routing)
+        self.assertTrue(routing[0].get("intended"))
 
     def test_live_s09_chinese_handover_sets_the_buyer_label(self):
         report = self._run_live([
@@ -853,6 +856,99 @@ class QaRerunRegressionTests(unittest.TestCase):
                         captured.append("reply")
                     captured.extend(turn.get("labels") or [])
                 self.assertTrue(captured)
+
+    def test_sim_agents_payload_includes_staging_fixture(self):
+        from app.services.chatwoot import _sim_agents_payload
+
+        agents = _sim_agents_payload()
+        self.assertTrue(any(item.get("id") == 1 and item.get("name") == "test" for item in agents))
+
+    def test_assignment_failed_alerts_fallback_recipients_once(self):
+        from unittest.mock import MagicMock
+        from app.services.lead_handover import LeadHandoverService, clear_admin_alert_dedupe
+
+        clear_admin_alert_dedupe()
+        sent = []
+        service = LeadHandoverService(
+            send_template_func=lambda **kwargs: sent.append(kwargs.get("to_phone")) or {"messages": [{"id": "ok"}]},
+            send_private_note_func=lambda *_args, **_kwargs: {"id": 1},
+            get_agent_id_func=lambda _email: None,
+            assign_agent_func=lambda *_args, **_kwargs: False,
+        )
+        service.get_admin_recipients = lambda db=None, untagged_only=False: [
+            {"phone": "+60000000001", "name": "Irene"},
+            {"phone": "+60000000002", "name": "Admin"},
+        ]
+        agent = {"name": "test", "email": "test@example.com", "phone": "+60000000009"}
+        first = service._alert_admins_no_specialist(
+            conversation_id=8800001,
+            reason="assignment_failed",
+            score=4,
+            db=None,
+            customer_name="QA",
+            customer_phone="+60000000003",
+            intent="seller",
+            location="Bentong",
+            property_type="House",
+            budget="",
+            conversation_summary="assignment failed",
+            cw_link="",
+            inbox_id=4,
+            template_phone_number_id="1",
+        )
+        second = service._alert_admins_no_specialist(
+            conversation_id=8800001,
+            reason="assignment_failed",
+            score=4,
+            db=None,
+            customer_name="QA",
+            customer_phone="+60000000003",
+            intent="seller",
+            location="Bentong",
+            property_type="House",
+            budget="",
+            conversation_summary="assignment failed",
+            cw_link="",
+            inbox_id=4,
+            template_phone_number_id="1",
+            alert_already_sent=True,
+            handover_active=True,
+        )
+        self.assertEqual(first.get("routing_reason"), "assignment_failed")
+        self.assertTrue(first.get("admin_alert") or sent)
+        self.assertTrue(second.get("alert_suppressed") or second.get("status") == "suppressed")
+        del agent
+
+    def test_live_round7_intake_regressions(self):
+        s01 = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+            {"text": "Jason"},
+            {"text": "From KL"},
+            {"text": "No name card"},
+            {"text": "Looking for durian land in Bentong for weekend farming"},
+            {"text": "Around RM 800k"},
+        ], intent="buyer_search", reply="We have a 9.7-acre durian land listing in Bentong.", listing={
+            "id": 9, "title": "9.7 acre durian land in Bentong", "city": "Bentong",
+            "price": 800000, "property_category": ["Agricultural"], "image_urls": [],
+        })
+        self.assertNotIn("property link", (s01["turns"][4].get("reply") or "").lower())
+        self.assertIn("9.7", s01["turns"][5].get("reply") or "")
+        s05 = self._run_live([
+            {"text": "Hi, I'm an agent, my buyer is looking for land in Raub"},
+            {"text": "Agricultural land, about 10 acres, budget RM1.5 mil, investment"},
+            {"text": "QA Agent, from Test Realty, REN 00000"},
+            {"text": "Company name"},
+        ], intent="agent_inquiry")
+        self.assertNotIn("agency name", (s05["turns"][3].get("reply") or "").lower())
+        s07 = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+            {"role": "agent", "text": "Hi, this is Irene's colleague, I'll help you from here"},
+            {"text": "any update?"},
+        ], intent="buyer_search")
+        self.assertNotIn("property link", (s07["turns"][3].get("reply") or "").lower())
+        self.assertNotIn("?", s07["turns"][3].get("reply") or "")
 
 
 if __name__ == "__main__":

@@ -450,6 +450,21 @@ def run_scenario(
                         })
                     elif item.get("kind") == "private_note":
                         extra_events.append("private_note")
+                    elif item.get("kind") == "chatwoot_http":
+                        extra_events.append({
+                            "event": "chatwoot_http",
+                            "method": item.get("method") or "",
+                            "url": item.get("url") or "",
+                        })
+                extra_events.append({
+                    "event": "alert_routing",
+                    "intended": _masked_intended_alert_recipients(),
+                    "actual": [
+                        item.get("recipient")
+                        for item in extra_events
+                        if isinstance(item, dict) and item.get("event") == "admin_alert"
+                    ],
+                })
             elif role in {"resolve", "reopen"}:
                 status = "resolved" if role == "resolve" else "open"
                 payload = {
@@ -611,6 +626,29 @@ def run_scenario(
     }
     report["markdown"] = _markdown(report)
     return report
+
+
+def _masked_intended_alert_recipients() -> List[str]:
+    """Irene, the admin fallback, and active admins, masked. Override is not applied."""
+    from app.services.alert_safety import mask_recipient, seed_alert_recipients
+
+    intended = [mask_recipient(item["phone"]) for item in seed_alert_recipients()]
+    try:
+        from app.db.models import SessionLocal, User
+
+        db = SessionLocal()
+        try:
+            for user in db.query(User).filter(User.is_active == True, User.role == "admin").all():
+                phone = str(getattr(user, "phone_number", None) or "").strip()
+                if phone:
+                    masked = mask_recipient(phone)
+                    if masked not in intended:
+                        intended.append(masked)
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return intended
 
 
 def _lead_fields(phone: str) -> Dict[str, Any]:
