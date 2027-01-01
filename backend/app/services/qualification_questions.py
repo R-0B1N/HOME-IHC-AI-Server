@@ -38,7 +38,7 @@ def _buyer_steps() -> List[dict]:
     return [
         {
             "key": "location",
-            "met": lambda c: bool(c.get("location_asked")) and _filled(c, "location", "buyer_location"),
+            "met": lambda c: _filled(c, "location", "buyer_location"),
             "en": "Which area are you looking in? For example Bentong, Temerloh / Mentakab, or Raub.",
             "ms": "Kawasan mana yang anda minati? Contohnya Bentong, Temerloh / Mentakab, atau Raub.",
             "zh": "您想看哪个地区？例如文冬、淡马鲁 / 文德甲，或劳勿。",
@@ -512,7 +512,7 @@ def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) ->
     if last_key == "listing_link":
         collected["listing_link_answered"] = True
         collected["property_of_interest"] = raw[:200]
-    elif last_key == "agency":
+    elif last_key == "agency" and len(raw.split()) <= 6 and not re.search(r"\b(?:budget|acre|land|rm)\b", raw, re.IGNORECASE):
         collected["company_name"] = raw[:120]
     elif last_key == "name" and not _filled(collected, "name"):
         collected["name"] = raw[:80]
@@ -594,19 +594,12 @@ def next_qualification_question(
                 collected["buyer_budget_grounded"] = True
         if role_now == "landlord":
             _remember_landlord_answer(collected, answer)
-        if last_key == "agency" and not _filled(collected, "company_name") and answer and "?" not in answer:
+        if last_key == "agency" and not _filled(collected, "company_name") and answer and "?" not in answer and len(str(answer).split()) <= 6:
             collected["company_name"] = " ".join(str(answer).split())[:120]
         later = collected.get("qualification_revisit_later")
-        if later:
-            later_step = next((step for step in _steps_for(role, collected) if step["key"] == later), None)
-            if later_step and not later_step["met"](collected):
-                collected.pop("qualification_revisit_later", None)
-                collected.setdefault("qualification_revisited", [])
-                if later not in collected["qualification_revisited"]:
-                    collected["qualification_revisited"].append(later)
-                # Ask the deferred field on this later turn, after one turn without it.
-                text = later_step.get(language) or later_step.get("en")
-                return later_step["key"], text
+        if later and not re.search(r"\b(?:again|revisit|once more)\b", str(answer or ""), re.IGNORECASE):
+            collected["qualification_skip_once"] = later
+        elif later:
             collected.pop("qualification_revisit_later", None)
         asked = next((step for step in _steps_for(role, collected) if step["key"] == last_key), None)
         declined = last_key in (collected.get("qualification_declined") or [])
@@ -632,6 +625,8 @@ def next_qualification_question(
         if step["met"](collected):
             continue
         if skip_once and step["key"] == skip_once:
+            continue
+        if last_key and step["key"] == last_key and collected.get("qualification_deferred_now"):
             continue
         chosen = step
         break
@@ -694,6 +689,18 @@ def qualification_turn(
     Starts when the customer picks a category. Later turns ask the next
     unanswered item until the list is finished.
     """
+    session["previous_asked_field"] = session.get("last_asked_field")
+    asked_before = session.get("previous_asked_field")
+    short_reply = bool(turn_text) and "?" not in str(turn_text) and len(str(turn_text).split()) <= 6
+    if short_reply and (
+        asked_before in {"agency", "agency_card"}
+        or str(turn_text).strip().lower() == "company name"
+    ):
+        if not _filled(collected, "company_name") or str(collected.get("company_name")).lower() in {"company name", "unspecified"}:
+            collected["company_name"] = " ".join(str(turn_text).split())[:120]
+        session["collected_data"] = collected
+        if session.get("qualification_done"):
+            return "Thanks, I have noted that."
     if session.get("qualification_done"):
         return None
     role = (explicit_category or collected.get("customer_category") or "").strip().lower()
@@ -709,6 +716,11 @@ def qualification_turn(
         session["qualification_active"] = False
         session["qualification_done"] = True
         return None
+    session["previous_asked_field"] = session.get("last_asked_field")
+    asked_before = session.get("previous_asked_field")
+    if asked_before == "agency" and turn_text and "?" not in str(turn_text) and len(str(turn_text).split()) <= 6:
+        if not _filled(collected, "company_name"):
+            collected["company_name"] = " ".join(str(turn_text).split())[:120]
     if role in {"agent", "broker"}:
         mil = re.search(r"(?:rm\s*)?(\d+(?:\.\d+)?)\s*mil", str(turn_text or ""), re.IGNORECASE)
         if mil:
@@ -717,7 +729,7 @@ def qualification_turn(
             collected["buyer_budget"] = amount
             collected["buyer_budget_grounded"] = True
         agency = re.search(r"from\s+([A-Za-z][A-Za-z0-9 &.-]{1,60})", str(turn_text or ""), re.IGNORECASE)
-        if agency and not _filled(collected, "company_name"):
+        if agency:
             collected["company_name"] = agency.group(1).strip(" .,")
         ren = re.search(r"\bREN\s*([0-9]+)", str(turn_text or ""), re.IGNORECASE)
         if ren:
@@ -746,14 +758,6 @@ def qualification_turn(
     if not question:
         if collected.get("qualification_revisit_later"):
             session["qualification_active"] = True
-            later = collected.get("qualification_revisit_later")
-            step = next((item for item in _steps_for(role, collected) if item["key"] == later), None)
-            if step and not step["met"](collected):
-                collected.pop("qualification_revisit_later", None)
-                session["qualification_last_key"] = step["key"]
-                session["last_asked_field"] = step["key"]
-                question = step.get(language) or step.get("en")
-                return f"Thanks, I have noted that. {question}"
             return "Thanks, I have noted that."
         session["qualification_active"] = False
         session["qualification_done"] = True

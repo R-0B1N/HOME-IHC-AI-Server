@@ -1917,6 +1917,14 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
     _restore_held_category(session, collected_data, raw_text)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
+    # Persist every extracted field before the intake selector reads the session.
+    session["collected_data"] = collected_data
+    try:
+        from app.services.session_manager import SessionManager
+
+        SessionManager.save_session(phone_number, session)
+    except Exception:
+        pass
 
     # One intake question per turn. Starts when a category is chosen and
     # continues until each item has been answered or skipped.

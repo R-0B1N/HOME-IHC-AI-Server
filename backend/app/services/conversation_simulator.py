@@ -681,6 +681,8 @@ def _lead_fields(phone: str) -> Dict[str, Any]:
             if answers.get(key)
         },
         "step": session.get("qualification_last_key"),
+        "agency": collected.get("company_name"),
+        "ren": collected.get("ren_number"),
     }
 
 
