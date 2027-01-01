@@ -555,6 +555,12 @@ def run_scenario(
                             "question_suppressed",
                             "empty_reply_fallback",
                             "sanitizer_removed",
+                            "send_invariant_empty",
+                            "send_invariant_signed_line",
+                            "send_invariant_opening",
+                            "send_invariant_midsentence",
+                            "send_invariant_question",
+                            "send_invariant_language",
                         }:
                             extra_events.append(item.get("kind"))
                     _append_transcript(store, identity["conversation_id"], {

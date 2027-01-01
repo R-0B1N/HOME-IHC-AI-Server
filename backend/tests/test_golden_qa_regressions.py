@@ -558,7 +558,9 @@ class GoldenQaRegressionTests(unittest.TestCase):
                 {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
             ], intent="buyer_search", reply="Saya ada beberapa pilihan tanah pertanian di Bentong. Untuk kegunaan apa?", search_results=[listing])
             ms = malay["turns"][1].get("reply") or ""
-            self.assertIn("9-acre rubber land in Bentong", ms)
+            self.assertIn("9", ms)
+            self.assertIn("RM900,000", ms)
+            self.assertNotIn("9-acre rubber land", ms)
             self.assertIn("bajet", ms.lower())
             self.assertEqual(ms.count("?"), 1)
             self.assertNotIn("kegunaan", ms.lower())
@@ -568,7 +570,9 @@ class GoldenQaRegressionTests(unittest.TestCase):
                 {"text": "我想在文冬买农业地，可以介绍一下吗？"},
             ], intent="buyer_search", reply="文冬有一块9英亩橡胶地。您要橡胶地还是其他类型？", search_results=[listing])
             zh = chinese["turns"][1].get("reply") or ""
-            self.assertIn("9-acre rubber land in Bentong", zh)
+            self.assertIn("9", zh)
+            self.assertIn("RM900,000", zh)
+            self.assertNotIn("9-acre rubber land", zh)
             self.assertIn("预算", zh)
             self.assertEqual(zh.count("?") + zh.count("？"), 1)
             self.assertNotIn("其他类型", zh)
@@ -600,7 +604,7 @@ class GoldenQaRegressionTests(unittest.TestCase):
         fourth = landlord["turns"][3].get("reply") or ""
         self.assertNotIn("What rent do you expect per month?", fourth)
         self.assertNotIn("Could you share the monthly rent you hope to get?", fourth)
-        self.assertIn("RM2,500", fourth)
+        self.assertIn("RM X,XXX", fourth)
         self.assertFalse(landlord["turns"][3]["handover"]["fired"])
 
     def test_golden_s02_s09_s10_handover_lines(self):

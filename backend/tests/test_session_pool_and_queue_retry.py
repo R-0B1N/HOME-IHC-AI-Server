@@ -334,6 +334,30 @@ class QueueRetryTests(unittest.TestCase):
             )
         send_message.assert_called_once_with(69, "Here is the land.")
 
+    def test_send_message_exception_does_not_send_a_second_reply(self):
+        redis = FakeRedis()
+        processor = self._processor(redis)
+        processor._fetched_messages = [{"id": 501, "content": "hello"}]
+        processor._fetched_batch_count = 1
+        processor._fetched_conversation_id = 69
+        customer = MagicMock()
+        customer.contact_name = "Aina"
+        with patch("app.services.conversation_processor.send_message", side_effect=TimeoutError("chatwoot timeout")) as send_message, \
+             patch("app.services.conversation_processor.toggle_typing_status"), \
+             patch.object(processor, "_release_public_reply") as release:
+            processor.dispatch_media_and_response(
+                conversation_id=69,
+                images_to_send=[],
+                response_text="Here is the land.",
+                agent_result={},
+                customer=customer,
+                phone_number="+60120000000",
+                contact_name="Aina",
+            )
+        self.assertEqual(send_message.call_count, 1)
+        release.assert_called_once_with()
+        self.assertFalse(processor._reply_claimed)
+
     def test_unrecoverable_error_sends_one_fallback_and_turns_typing_off(self):
         redis = FakeRedis()
         processor = self._processor(redis)

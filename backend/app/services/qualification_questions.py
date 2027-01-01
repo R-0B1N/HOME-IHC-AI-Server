@@ -673,9 +673,9 @@ def next_qualification_question(
         and collected.get("rent_asked_once")
     ):
         step = dict(step)
-        step["en"] = "What monthly rent do you expect? For example RM2,500/month."
-        step["ms"] = "Berapakah sewa bulanan yang anda jangkakan? Contohnya RM2,500 sebulan."
-        step["zh"] = "您预期的每月租金是多少？例如每月RM2,500。"
+        step["en"] = "What monthly rent do you expect? For example RM X,XXX per month."
+        step["ms"] = "Berapakah sewa bulanan yang anda jangkakan? Contohnya RM X,XXX sebulan."
+        step["zh"] = "您预期的每月租金是多少？例如每月RM X,XXX。"
         collected["rent_final_attempt"] = True
     if True:
         from app.services.canned_lines import line
