@@ -1360,7 +1360,12 @@ def _restore_held_category(session: dict, collected: dict, text: str) -> None:
     if prior not in {"landlord", "tenant", "renter", "agent", "broker", "seller"}:
         return
     role = assess_turn(text).get("role")
-    if role not in {"none", "", "ambiguous"}:
+    explicit_switch = role in {"seller", "landlord", "buyer", "tenant", "agent"} and role != prior
+    if prior in {"agent", "broker"} and not is_explicit_seller_statement(text) and role != "agent":
+        explicit_switch = False
+    if explicit_switch:
+        return
+    if role not in {"none", "", "ambiguous"} and prior not in {"agent", "broker"}:
         return
     kept = "tenant" if prior in {"tenant", "renter"} else prior
     collected["customer_category"] = kept
@@ -1458,12 +1463,16 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if photo_offer or (filler_now and ("photo" in history_l or "picture" in history_l or "gambar" in history_l)):
         session["collected_data"] = collected_data
         if session.get("photo_invite_sent"):
-            invite = "Great, I'm ready when you are."
+            invite = {
+                "en": "Great, please go ahead and send it whenever you're ready.",
+                "ms": "Baik, sila hantar apabila anda sudah bersedia.",
+                "zh": "好的，您准备好了就可以发过来。",
+            }.get(resolve_customer_language(session, actual_text, conversation_history), "Great, please go ahead and send it whenever you're ready.")
         else:
             invite = {
-                "en": "Sure, please send the photo here and I'll check it for you.",
-                "ms": "Baik, sila hantar gambar di sini dan saya akan semak untuk anda.",
-                "zh": "好的，请把照片发到这里，我帮您查看。",
+                "en": "Sure, please send the photo here. Once I receive it, I'll check whether it matches one of our listings.",
+                "ms": "Baik, sila hantar gambar di sini. Sebaik sahaja saya terima, saya akan semak sama ada ia sepadan dengan salah satu hartanah kami.",
+                "zh": "好的，请把照片发到这里。收到后我会核对是否与我们的房源相符。",
             }.get(resolve_customer_language(session, actual_text, conversation_history), "Sure, please send the photo here and I'll check it for you.")
             session["photo_invite_sent"] = True
         return {
@@ -1948,7 +1957,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         listing_question = (not short_answer) and bool(
             "?" in (own_words or raw_text or "")
             or "？" in (own_words or raw_text or "")
-            or re.search(r"\b(?:price|how much|listing|available)\b", (own_words or raw_text or "").lower())
+            or re.search(r"\b(?:price|how much|listing|available|durian)\b", (own_words or raw_text or "").lower())
         )
         if intake_reply and not listing_question:
             collected_data["introduced"] = True

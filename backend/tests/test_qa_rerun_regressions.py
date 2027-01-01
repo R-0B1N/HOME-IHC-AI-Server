@@ -402,7 +402,7 @@ class QaRerunRegressionTests(unittest.TestCase):
             intent="general",
         )
         self.assertNotEqual(report["turns"][2]["lead_fields"].get("location"), "sure")
-        self.assertIn("ready when you are", (report["turns"][2].get("reply") or "").lower())
+        self.assertIn("whenever you're ready", (report["turns"][2].get("reply") or "").lower())
 
     def test_live_s06_does_not_invent_kuantan_or_a_budget(self):
         text = (

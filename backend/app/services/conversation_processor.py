@@ -1805,6 +1805,7 @@ class ConversationQueueProcessor:
             lead_temp = "Warm" if str(lead_temp).lower() == "hot" else lead_temp
             response_text = sanitize_unverified_reply(response_text)
             session["public_handover_line"] = True
+            session["handover_event_fired"] = True
             try:
                 SessionManager.save_session(phone_number, session)
             except Exception:
@@ -2126,7 +2127,15 @@ class ConversationQueueProcessor:
             finally:
                 db.close()
 
-        if is_post_handover_concierge or low_signal_turn:
+        if low_signal_turn:
+            return
+        if is_post_handover_concierge:
+            held = public_intent_label(intent)
+            if held in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
+                try:
+                    apply_label(conversation_id, [held])
+                except Exception as exc:
+                    logger.warning("Could not keep role label on post-handover turn: %s", exc)
             return
 
         labels_to_apply = []
@@ -2509,6 +2518,10 @@ class ConversationQueueProcessor:
             or agent_result.get("handover_reason") == "photo_no_match"
         )
         just_handed_over = bool(handover_initiated or session.pop("public_handover_line", False))
+        if just_handed_over and not handover_initiated and not session.get("handover_event_fired"):
+            just_handed_over = False
+        if handover_initiated:
+            session["handover_event_fired"] = True
         if just_handed_over and not photo_handover_turn and not session.get("post_handover_concierge"):
             from app.services.agent_logic import signed_customer_line
 

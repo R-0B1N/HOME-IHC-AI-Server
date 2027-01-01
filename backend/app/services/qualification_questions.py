@@ -38,7 +38,7 @@ def _buyer_steps() -> List[dict]:
     return [
         {
             "key": "location",
-            "met": lambda c: _filled(c, "location", "buyer_location"),
+            "met": lambda c: bool(c.get("location_asked")) and _filled(c, "location", "buyer_location"),
             "en": "Which area are you looking in? For example Bentong, Temerloh / Mentakab, or Raub.",
             "ms": "Kawasan mana yang anda minati? Contohnya Bentong, Temerloh / Mentakab, atau Raub.",
             "zh": "您想看哪个地区？例如文冬、淡马鲁 / 文德甲，或劳勿。",
@@ -492,9 +492,14 @@ def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) ->
     if not last_key or not raw:
         return
     if _declined(raw):
+        decline_key = last_key
+        low_decline = raw.lower()
+        if any(word in low_decline for word in ("name card", "card", "screenshot", "link")):
+            decline_key = "listing_link" if last_key not in {"agency_card", "ren"} else last_key
         collected.setdefault("qualification_declined", [])
-        if last_key not in collected["qualification_declined"]:
-            collected["qualification_declined"].append(last_key)
+        if decline_key not in collected["qualification_declined"]:
+            collected["qualification_declined"].append(decline_key)
+        last_key = decline_key
         if last_key == "listing_link":
             collected["listing_link_answered"] = True
         elif last_key == "agency":
@@ -512,8 +517,13 @@ def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) ->
     elif last_key == "name" and not _filled(collected, "name"):
         collected["name"] = raw[:80]
     elif last_key == "location" and not _filled(collected, "location"):
-        role_answer = raw.lower()
-        if not any(word in role_answer for word in ("buyer", "seller", "tenant", "landlord", "agent", "personal")):
+        from app.services.role_contract import stated_towns
+
+        towns = stated_towns(raw)
+        explicit = bool(re.search(r"\b(?:from|at|in|near|area|kawasan)\b", raw, re.IGNORECASE))
+        if towns:
+            collected["location"] = towns[0]
+        elif explicit and len(raw.split()) <= 6:
             collected["location"] = raw[:120]
     elif last_key == "agency_card":
         collected["agency_card_answered"] = True
@@ -699,6 +709,20 @@ def qualification_turn(
         session["qualification_active"] = False
         session["qualification_done"] = True
         return None
+    if role in {"agent", "broker"}:
+        mil = re.search(r"(?:rm\s*)?(\d+(?:\.\d+)?)\s*mil", str(turn_text or ""), re.IGNORECASE)
+        if mil:
+            amount = f"RM{int(float(mil.group(1)) * 1_000_000):,}"
+            collected["budget"] = amount
+            collected["buyer_budget"] = amount
+            collected["buyer_budget_grounded"] = True
+        agency = re.search(r"from\s+([A-Za-z][A-Za-z0-9 &.-]{1,60})", str(turn_text or ""), re.IGNORECASE)
+        if agency and not _filled(collected, "company_name"):
+            collected["company_name"] = agency.group(1).strip(" .,")
+        ren = re.search(r"\bREN\s*([0-9]+)", str(turn_text or ""), re.IGNORECASE)
+        if ren:
+            collected["ren_number"] = ren.group(1)
+            collected["agency_card_answered"] = True
     starting = (
         bool(explicit_category) or role in {"tenant", "landlord"}
     ) and not session.get("qualification_active")
@@ -722,12 +746,30 @@ def qualification_turn(
     if not question:
         if collected.get("qualification_revisit_later"):
             session["qualification_active"] = True
+            later = collected.get("qualification_revisit_later")
+            step = next((item for item in _steps_for(role, collected) if item["key"] == later), None)
+            if step and not step["met"](collected):
+                collected.pop("qualification_revisit_later", None)
+                session["qualification_last_key"] = step["key"]
+                session["last_asked_field"] = step["key"]
+                question = step.get(language) or step.get("en")
+                return f"Thanks, I have noted that. {question}"
             return "Thanks, I have noted that."
         session["qualification_active"] = False
         session["qualification_done"] = True
         session.pop("qualification_last_key", None)
         return None
+    stored_location = str(collected.get("location") or "").strip()
+    if stored_location:
+        from app.services.role_contract import stated_towns
+
+        if not stated_towns(stored_location) and not re.search(r"\b(?:from|at|in|near|area|kawasan|kl|kuala lumpur)\b", stored_location, re.IGNORECASE):
+            collected.pop("location", None)
+            collected.pop("buyer_location", None)
     session["qualification_last_key"] = key
+    session["last_asked_field"] = key
+    if key == "location":
+        collected["location_asked"] = True
     session["qualification_active"] = True
     if collected.pop("qualification_deferred_now", None) and question:
         return f"Thanks, noted. {question}"

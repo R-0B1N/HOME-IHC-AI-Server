@@ -584,6 +584,9 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
         collected["asking_price"] = assessment["asking_price"]
         collected["asking_price_grounded"] = True
 
+    held_agent = str(collected.get("customer_category") or session.get("current_agent") or "").strip().lower() in {"agent", "broker"}
+    if role == "seller" and held_agent and not is_explicit_seller_statement(text):
+        role = "agent"
     if role == "seller":
         collected["customer_category"] = "seller"
         collected["seller_evidence"] = "explicit"
