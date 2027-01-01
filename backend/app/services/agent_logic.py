@@ -1937,7 +1937,12 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             or "？" in (own_words or raw_text or "")
             or re.search(r"\b(?:looking for|durian|listing|acre)\b", (own_words or raw_text or "").lower())
         )
-        if intake_reply and not describes_property:
+        listing_question = bool(
+            "?" in (own_words or raw_text or "")
+            or "？" in (own_words or raw_text or "")
+            or re.search(r"\b(?:price|how much|listing|available)\b", (own_words or raw_text or "").lower())
+        )
+        if intake_reply and not listing_question:
             collected_data["introduced"] = True
             session["introduced"] = True
             session["collected_data"] = collected_data
@@ -2486,6 +2491,17 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         handover_reason = None
         promises_handover = False
         handover_promised = False
+
+    customer_towns = stated_towns(own_words or raw_text)
+    if customer_towns and response_text:
+        kept_sentences = []
+        for sentence in re.split(r"(?<=[.!?])\s+", response_text):
+            mentioned = stated_towns(sentence)
+            if mentioned and not any(town in customer_towns for town in mentioned):
+                continue
+            kept_sentences.append(sentence)
+        if kept_sentences:
+            response_text = " ".join(kept_sentences)
 
     pending_question = session.pop("pending_qualification_question", None)
     if (
