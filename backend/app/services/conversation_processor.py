@@ -252,9 +252,7 @@ def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
     result = re.sub(r"[ \t]{2,}", " ", result)
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
     if not result:
-        from app.services.agent_logic import signed_customer_line
-
-        result = signed_customer_line((session or {}).get("language") or "en")
+        result = ""
     return result
 
 _QUESTION_FIELDS = (
@@ -269,13 +267,44 @@ _QUESTION_FIELDS = (
 )
 
 
+def fallback_next_question(session: Optional[dict] = None) -> str:
+    session = session if isinstance(session, dict) else {}
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    from app.services.qualification_questions import next_qualification_question
+
+    _key, question = next_qualification_question(
+        str(collected.get("customer_category") or "buyer"),
+        collected,
+        session.get("language") or "en",
+        last_key=session.get("last_asked_field"),
+        advance=False,
+    )
+    return question or "Which area are you looking in?"
+
+
+def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
+    """The signed line may leave only after a handover event on this conversation."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "")
+    if "assigned agent will contact you" not in reply.lower():
+        return reply
+    if session.get("handover_event_fired"):
+        return reply
+    cleaned = re.sub(
+        r"(?i)(?:the )?assigned agent will contact you as soon as possible\.?",
+        "",
+        reply,
+    ).strip()
+    return cleaned or fallback_next_question(session)
+
+
 def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str = "") -> str:
     """A non-handover intake reply ends with one next question, a handover, or a direct answer."""
     session = session if isinstance(session, dict) else {}
     reply = str(text or "").strip()
-    if session.get("handover_event_fired") or session.get("handover_completed") or session.get("is_paused"):
+    if session.get("is_paused"):
         return reply
-    if "mecard.my" in reply or "Personal Buyer" in reply:
+    if session.get("handover_event_fired"):
         return reply
     if "assigned agent will contact you" in reply.lower():
         reply = re.sub(
@@ -283,9 +312,12 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
             "",
             reply,
         ).strip()
+    if "mecard.my" in reply or "Personal Buyer" in reply:
+        return reply
     if "photo" in reply.lower() or "gambar" in reply.lower() or "照片" in reply:
         return reply
-    if "?" in str(turn_text or "") or "？" in str(turn_text or ""):
+    listing_ask = bool(re.search(r"info|介绍|资料|maklumat|listing|\?", str(turn_text or ""), re.IGNORECASE) or "？" in str(turn_text or ""))
+    if ("?" in str(turn_text or "") or "？" in str(turn_text or "")) and not listing_ask:
         return reply
     ack_only = " ".join(reply.split()).lower() in {
         "thanks, i have noted that.",
@@ -295,6 +327,11 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
     if ("?" in reply or "？" in reply) and reply.lower().rstrip().endswith("thanks, i have noted that."):
         reply = re.sub(r"\s*Thanks, I have noted that\.\s*$", "", reply, flags=re.IGNORECASE).strip()
     if ("?" in reply or "？" in reply) and not ack_only:
+        previous = str(session.get("last_question_text") or "").strip()
+        asked = next((part.strip() for part in re.split(r"(?<=[?？])\s*", reply) if "?" in part or "？" in part), "")
+        if previous and asked and asked == previous:
+            reply = reply.replace(asked, _rephrase_question(session.get("last_asked_field"), session.get("language") or "en", asked))
+        session["last_question_text"] = next((part.strip() for part in re.split(r"(?<=[?？])\s*", reply) if "?" in part or "？" in part), asked)
         return reply
     collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
     role = str(collected.get("customer_category") or "buyer")
@@ -311,11 +348,39 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
         session["last_asked_field"] = key
         lead = reply if ack_only else ""
         return f"{lead} {question}".strip()
-    if question and (not reply or reply.lower().startswith("stub") or "noted" in reply.lower()):
+    if question:
+        previous = str(session.get("last_question_text") or "").strip()
+        if previous and question.strip() == previous:
+            question = _rephrase_question(key, session.get("language") or "en", question)
         session["last_asked_field"] = key
-        lead = "" if reply.lower().startswith("stub") else reply
-        return f"{lead} {question}".strip()
+        session["last_question_text"] = question
+        if not reply or reply.lower().startswith("stub"):
+            return question
+        if listing_ask and "?" not in reply and "？" not in reply:
+            return f"{reply} {question}".strip()
     return reply or question or reply
+
+
+def _rephrase_question(key: Optional[str], language: str, original: str) -> str:
+    variants = {
+        "asking_price": {
+            "en": "Could you share the monthly rent you hope to get?",
+            "ms": "Boleh kongsikan sewa bulanan yang anda harapkan?",
+            "zh": "可以告诉我您希望的每月租金吗？",
+        },
+        "budget": {
+            "en": "What budget should I use for the search?",
+            "ms": "Bajet yang perlu saya gunakan untuk carian ini?",
+            "zh": "我应该按哪个预算来找？",
+        },
+        "location": {
+            "en": "Which town should I search in?",
+            "ms": "Bandar mana yang perlu saya cari?",
+            "zh": "我应该在哪个城镇查找？",
+        },
+    }
+    chosen = (variants.get(key or "") or {}).get(language) or (variants.get(key or "") or {}).get("en")
+    return chosen or original
 
 
 def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> str:
@@ -2148,8 +2213,9 @@ class ConversationQueueProcessor:
                 SessionManager.save_session(phone_number, live_session)
             except Exception:
                 pass
+            response_text = enforce_signed_line_invariant(response_text, live_session)
             if not str(response_text or "").strip():
-                response_text = "Thanks, I have noted that. How can I help you with the property?"
+                response_text = fallback_next_question(live_session)
                 logger.error("empty customer reply replaced with a deterministic fallback conv=%s", conversation_id)
                 try:
                     from app.services.chatwoot import _simulator_capture

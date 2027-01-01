@@ -458,6 +458,90 @@ class GoldenQaRegressionTests(unittest.TestCase):
         events = " ".join(str(item) for turn in suppressed["turns"] for item in (turn.get("events") or []))
         self.assertIn("question_suppressed", events)
 
+    def test_golden_round13_category_lock_listings_opening_and_signed_line(self):
+        def seller_intent(prompt="", **_kwargs):
+            return "seller_intake"
+
+        buyer = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+            {"text": "Jason"},
+        ], intent=seller_intent, reply="The assigned agent will contact you as soon as possible.")
+        self.assertEqual(buyer["turns"][1]["lead_fields"].get("category"), "buyer")
+        for turn in buyer["turns"]:
+            reply = (turn.get("reply") or "").lower()
+            if "assigned agent will contact you" in reply:
+                self.assertTrue(turn["handover"]["fired"])
+
+        def agent_intent(prompt="", **_kwargs):
+            text = (prompt or "").lower()
+            if "sell" in text or "father" in text or "bentong" in text:
+                return "agent_inquiry"
+            return "seller_intake"
+
+        seller = self._run_live([
+            {"text": "Hi saya QA"},
+            {"text": "Can help to selle my father's house at bentong ?"},
+            {"text": "I am the owner"},
+        ], intent=agent_intent, reply="The assigned agent will contact you as soon as possible.")
+        self.assertEqual(seller["turns"][1]["lead_fields"].get("category"), "seller")
+        for turn in seller["turns"]:
+            reply = (turn.get("reply") or "").lower()
+            if "assigned agent will contact you" in reply:
+                self.assertTrue(turn["handover"]["fired"])
+
+        again = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+            {"text": "Still looking in Bentong"},
+        ], intent=seller_intent, reply="The assigned agent will contact you as soon as possible.")
+        self.assertEqual(again["turns"][1]["lead_fields"].get("category"), "buyer")
+        self.assertNotIn("assigned agent will contact you", (again["turns"][2].get("reply") or "").lower())
+
+        malay = self._run_live([
+            {"text": "Hi saya Ali"},
+            {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+        ], intent="buyer_search", reply="Ada beberapa tanah di Bentong.")
+        ms = malay["turns"][1].get("reply") or ""
+        self.assertIn("Bentong", ms)
+        self.assertIn("bajet", ms.lower())
+        self.assertEqual(ms.count("?"), 1)
+
+        chinese = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+        ], intent="buyer_search", reply="文冬有几块农业地。")
+        zh = chinese["turns"][1].get("reply") or ""
+        self.assertTrue("文冬" in zh or "Bentong" in zh or "农业" in zh)
+        self.assertIn("预算", zh)
+        self.assertEqual(zh.count("？") + zh.count("?"), 1)
+
+        opening = self._run_live([{"text": "Hi"}], intent="general")
+        card = opening["turns"][0].get("reply") or ""
+        self.assertTrue(card.startswith("Good day") or "Irene Leong" in card or card.startswith("您好"))
+        self.assertIn("https://my.mecard.my/1733211127", card)
+        self.assertFalse(card.startswith("https://"))
+        self.assertNotIn("1733211127). I have several", card)
+
+        landlord = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+        ], intent="seller_intake", reply="STUB")
+        second = landlord["turns"][1].get("reply") or ""
+        fourth = landlord["turns"][3].get("reply") or ""
+        self.assertNotEqual(fourth.strip(), second.strip())
+        self.assertNotIn("What rent do you expect per month?", fourth)
+
+        canned = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+        ], intent="buyer_search", reply="The assigned agent will contact you as soon as possible.")
+        self.assertNotIn("assigned agent will contact you", (canned["turns"][0].get("reply") or "").lower())
+        self.assertFalse(canned["turns"][0]["handover"]["fired"])
+        self.assertTrue((canned["turns"][0].get("reply") or "").strip())
+        self.assertNotIn("How can I help you with the property?", canned["turns"][0].get("reply") or "")
+
     def test_golden_s02_s09_s10_handover_lines(self):
         seller = self._run_live([
             {"text": "Hi saya QA"},
