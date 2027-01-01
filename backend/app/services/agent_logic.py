@@ -1027,6 +1027,8 @@ def _generic_subtype(item: dict, language: str) -> str:
         )
     ).lower()
     if language == "ms":
+        if any(word in blob for word in ("resort", "peranginan", "度假")):
+            return "Tanah Pertanian Peranginan"
         if any(word in blob for word in ("durian", "orchard")):
             return "Tanah Dusun Durian"
         if any(word in blob for word in ("agricultur", "land", "tanah")):
@@ -1038,6 +1040,8 @@ def _generic_subtype(item: dict, language: str) -> str:
         if any(word in blob for word in ("industrial", "factory", "warehouse")):
             return "Perindustrian"
         return "Hartanah"
+    if any(word in blob for word in ("resort", "peranginan", "度假")):
+        return "度假农业地"
     if any(word in blob for word in ("durian", "orchard", "榴莲")):
         return "榴莲园地"
     if any(word in blob for word in ("agricultur", "land", "农业", "地")):
@@ -1053,6 +1057,9 @@ def _generic_subtype(item: dict, language: str) -> str:
 
 def _localized_subtype(item: dict, language: str) -> str:
     raw = str(item.get("property_type_sub") or "").strip()
+    resort_blob = " ".join(str(item.get(key) or "") for key in ("title", "property_type_sub")).lower()
+    if language in {"ms", "zh"} and any(word in resort_blob for word in ("resort", "peranginan", "度假")):
+        return "Tanah Pertanian Peranginan" if language == "ms" else "度假农业地"
     table = _SUBTYPE_MS if language == "ms" else _SUBTYPE_ZH if language == "zh" else ()
     mapped = raw
     low = raw.lower()
@@ -2059,7 +2066,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 reject_reason = "no_candidate"
                 logger.info("caption-less photo listing match source=none")
                 logger.info("photo match rejected reason=no_candidate")
-            if _recognised_sign_photo(raw_text, sign_contact):
+            photo_was_invited = bool(session.get("photo_invite_sent"))
+            if _recognised_sign_photo(raw_text, sign_contact) or (images and photo_was_invited and not business_card_turn):
                 this_turn_photo_no_match = True
                 session["photo_no_match"] = True
                 session["photo_reject_reason"] = reject_reason
@@ -2144,7 +2152,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         session["current_agent"] = "BUYER"
         collected_data["customer_category"] = "buyer"
     elif (
-        turn_intent == "seller_intake"
+        (turn_intent == "seller_intake" and is_explicit_seller_statement(own_words or raw_text or ""))
         or (is_existing_seller and turn_intent not in ["buyer_search", "agent_inquiry", "agent"])
     ) and str(session.get("persona_locked") or session.get("_category_before_turn") or "") not in {"buyer", "landlord", "tenant", "renter", "agent", "broker"}:
         seller_track["status"] = "active"
@@ -2179,7 +2187,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
             session["current_agent"] = "BUYER"
             collected_data["customer_category"] = "buyer"
-    elif turn_intent in ["agent_inquiry", "agent"]:
+    elif turn_intent in ["agent_inquiry", "agent"] and re.search(
+        r"\b(?:i(?:'m| am) an agent|agency|ren\s*\d+|ejen|broker)\b|中介|经纪",
+        str(own_words or raw_text or ""),
+        re.IGNORECASE,
+    ):
         agent_track = session.setdefault("agent_track", {})
         agent_track["status"] = "active"
         agent_track["last_active"] = datetime.datetime.utcnow().isoformat()
@@ -2620,6 +2632,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     handover = False
     response_text = llm_analysis.get("response", "How may Home IHC assist you with properties in Pahang today? 😊")
 
+    response_text = "" if response_text is None else str(response_text)
     if images_to_send and not any(k in response_text.lower() for k in ["photo", "picture", "gambar", "foto", "照片", "相片"]):
         if customer_lang == "zh":
             response_text = f"这是为您准备的房产照片！😊\n\n{response_text}"
@@ -2711,6 +2724,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         promises_handover = False
         response_text = sanitize_unverified_reply(response_text)
     elif handover_reason == "explicit_human":
+        response_text = "" if response_text is None else str(response_text)
         if "senior" not in response_text.lower() and "specialist" not in response_text.lower() and "representative" not in response_text.lower() and "专员" not in response_text and "pegawai" not in response_text.lower():
             response_text = get_multilingual_handover_wrapup(customer_lang, current_user_name, cached_prop.get('title') if cached_prop else None)
         session["state"] = "COMPLETED"

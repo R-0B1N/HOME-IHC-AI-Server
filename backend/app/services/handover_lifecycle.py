@@ -68,6 +68,7 @@ def clear_handover_flags(session: Optional[dict]) -> dict:
     session.pop("public_handover_line", None)
     session.pop("handover_event_fired", None)
     session.pop("human_pause", None)
+    # The persona the customer stated stays locked across resolve and reopen.
     session.pop("bypass_ai", None)
     session["handover"] = False
     if session.get("state") == "HANDED_OVER":

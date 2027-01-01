@@ -342,6 +342,17 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     if "mecard.my" in reply and not reply.lower().startswith(("http://", "https://", "mecard.my/")):
         return reply
 
+    referral = re.search(
+        r"referred|our team will|agent will follow up|will contact you|will follow up|"
+        r"dirujuk|pasukan kami|ejen yang ditugaskan|akan membuat susulan|"
+        r"转交|跟进|尽快与您",
+        reply,
+        re.IGNORECASE,
+    )
+    if referral and not session.get("handover_event_fired"):
+        reply = fallback_next_question(session)
+        _sim_event("send_invariant_referral")
+
     if not reply:
         reply = fallback_next_question(session)
         logger.error("empty customer reply replaced with a deterministic fallback")
@@ -2918,15 +2929,31 @@ class ConversationQueueProcessor:
         # Recheck the human pause here so a staff reply during the debounce
         # or the model call cancels this public reply.
         self._turn_text = turn_text
-        dispatch_result = self.dispatch_media_and_response(
-            conversation_id=conversation_id,
-            images_to_send=images_to_send,
-            response_text=response_text,
-            agent_result=agent_result,
-            customer=customer,
-            phone_number=phone_number,
-            contact_name=contact_name,
-        )
+        response_text = "" if response_text is None else str(response_text)
+        reply_token = None
+        try:
+            from app.services.chatwoot import bind_public_reply_context
+
+            reply_token = bind_public_reply_context(conversation_id, session, turn_text)
+        except Exception:
+            reply_token = None
+        try:
+            dispatch_result = self.dispatch_media_and_response(
+                conversation_id=conversation_id,
+                images_to_send=images_to_send,
+                response_text=response_text,
+                agent_result=agent_result,
+                customer=customer,
+                phone_number=phone_number,
+                contact_name=contact_name,
+            )
+        finally:
+            try:
+                from app.services.chatwoot import reset_public_reply_context
+
+                reset_public_reply_context(reply_token)
+            except Exception:
+                pass
         if dispatch_result == "paused":
             self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
