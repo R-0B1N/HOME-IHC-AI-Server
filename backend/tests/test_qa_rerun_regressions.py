@@ -615,6 +615,34 @@ class QaRerunRegressionTests(unittest.TestCase):
         self.assertNotIn("QA Staff", leaked)
         self.assertNotIn("1111", leaked)
 
+    def test_sanitizer_leaves_ordinary_replies_and_irene_alone(self):
+        from app.services.conversation_processor import sanitize_customer_reply
+        from app.services.system_prompts import get_multilingual_greeting
+
+        greeting = get_multilingual_greeting("en", "SIMULATED S09")
+        samples = [
+            "I am interested in the latest listing.",
+            "The asking price is RM 1,500,000.",
+            greeting,
+            "Good day! 😊 I'm Irene Leong, a Senior Property Agent from ERA Realtor representing Home IHC.",
+        ]
+        session = {"assigned_agent_name": "test", "assigned_agent_phone": ""}
+        for sample in samples:
+            self.assertEqual(sanitize_customer_reply(sample, session), sample)
+
+        dirty = (
+            "We have noted your message for Ahmad Faiz (+60 12-000 1111). "
+            "The assigned agent will contact you as soon as possible."
+        )
+        cleaned = sanitize_customer_reply(
+            dirty,
+            {"assigned_agent_name": "Ahmad Faiz", "assigned_agent_phone": "+60120001111"},
+        )
+        self.assertNotIn("Ahmad Faiz", cleaned)
+        self.assertNotIn("1111", cleaned)
+        self.assertNotIn("for  (", cleaned)
+        self.assertIn("The assigned agent will contact you as soon as possible.", cleaned)
+
     def test_live_s02_post_handover_does_not_greet_or_leak(self):
         report = self._run_live([
             {"text": "Hi saya QA"},
@@ -633,6 +661,16 @@ class QaRerunRegressionTests(unittest.TestCase):
             self.assertNotIn("Thank you for contacting Home IHC", reply)
             self.assertNotIn("noted your message for", reply.lower())
             self.assertNotRegex(reply, r"\d{4,}")
+            self.assertNotIn("for  (", reply)
+        from app.services.conversation_processor import sanitize_customer_reply
+
+        zh = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+        ], intent="buyer_search")
+        for turn in list(turns) + list(zh["turns"]):
+            reply = turn.get("reply") or ""
+            self.assertEqual(sanitize_customer_reply(reply, {}), reply)
 
     def test_live_s09_complicated_line_follows_the_canned_flag(self):
         turns = [
