@@ -37,16 +37,9 @@ _Step = tuple
 def _buyer_steps() -> List[dict]:
     return [
         {
-            "key": "listing_link",
-            "met": lambda c: bool(c.get("listing_link_answered")) or _filled(c, "property_of_interest"),
-            "en": "Do you have a property link or screenshot to send?",
-            "ms": "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?",
-            "zh": "您有房产链接或截图可以发给我吗？",
-        },
-        {
             "key": "location",
             "met": lambda c: _filled(c, "location", "buyer_location"),
-            "en": "Which area do you prefer? For example Bentong, Temerloh / Mentakab, or Raub.",
+            "en": "Which area are you looking in? For example Bentong, Temerloh / Mentakab, or Raub.",
             "ms": "Kawasan mana yang anda minati? Contohnya Bentong, Temerloh / Mentakab, atau Raub.",
             "zh": "您想看哪个地区？例如文冬、淡马鲁 / 文德甲，或劳勿。",
         },
@@ -56,6 +49,13 @@ def _buyer_steps() -> List[dict]:
             "en": "What type of property are you looking for? Residential, commercial, industrial, or agricultural land.",
             "ms": "Jenis hartanah apa yang anda cari? Kediaman, komersial, perindustrian, atau tanah pertanian.",
             "zh": "您想找哪一类房产？住宅、商业、工业，还是农业地？",
+        },
+        {
+            "key": "listing_link",
+            "met": lambda c: bool(c.get("listing_link_answered")) or _filled(c, "property_of_interest"),
+            "en": "Do you have a property link or screenshot to send?",
+            "ms": "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?",
+            "zh": "您有房产链接或截图可以发给我吗？",
         },
         {
             "key": "budget",
@@ -211,7 +211,6 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
         # Step 2 entity, then Step 3 background, then Step 4. Location is
         # already Step 1, so the first Step 4 question asked is the budget.
         steps.extend([
-            _q("confirm_property", "Is this the property you are interested in?", "Adakah ini hartanah yang anda minati?", "这是您感兴趣的房产吗？"),
             _q("renting_for", "Are you enquiring for yourself, or for another person or company?", "Adakah anda bertanya untuk diri sendiri, atau untuk orang lain atau syarikat?", "您是为自己咨询，还是代表其他人或公司？"),
             _q("tenancy_entity", "Will the tenancy be under a personal name or a company name?", "Sewaan ini di bawah nama peribadi atau nama syarikat?", "租约是用个人名义，还是公司名义？"),
         ])
@@ -513,7 +512,9 @@ def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) ->
     elif last_key == "name" and not _filled(collected, "name"):
         collected["name"] = raw[:80]
     elif last_key == "location" and not _filled(collected, "location"):
-        collected["location"] = raw[:120]
+        role_answer = raw.lower()
+        if not any(word in role_answer for word in ("buyer", "seller", "tenant", "landlord", "agent", "personal")):
+            collected["location"] = raw[:120]
     elif last_key == "agency_card":
         collected["agency_card_answered"] = True
         collected["agency_card"] = raw[:120]
@@ -583,6 +584,20 @@ def next_qualification_question(
                 collected["buyer_budget_grounded"] = True
         if role_now == "landlord":
             _remember_landlord_answer(collected, answer)
+        if last_key == "agency" and not _filled(collected, "company_name") and answer and "?" not in answer:
+            collected["company_name"] = " ".join(str(answer).split())[:120]
+        later = collected.get("qualification_revisit_later")
+        if later:
+            later_step = next((step for step in _steps_for(role, collected) if step["key"] == later), None)
+            if later_step and not later_step["met"](collected):
+                collected.pop("qualification_revisit_later", None)
+                collected.setdefault("qualification_revisited", [])
+                if later not in collected["qualification_revisited"]:
+                    collected["qualification_revisited"].append(later)
+                # Ask the deferred field on this later turn, after one turn without it.
+                text = later_step.get(language) or later_step.get("en")
+                return later_step["key"], text
+            collected.pop("qualification_revisit_later", None)
         asked = next((step for step in _steps_for(role, collected) if step["key"] == last_key), None)
         declined = last_key in (collected.get("qualification_declined") or [])
         if last_key and asked and not asked["met"](collected) and not declined:
@@ -611,12 +626,10 @@ def next_qualification_question(
         chosen = step
         break
     if chosen is None and skip_once:
-        chosen = next((step for step in steps if step["key"] == skip_once and not step["met"](collected)), None)
-        if chosen:
-            collected.pop("qualification_skip_once", None)
-            collected.setdefault("qualification_revisited", [])
-            if skip_once not in collected["qualification_revisited"]:
-                collected["qualification_revisited"].append(skip_once)
+        # The same field was just asked. Do not repeat it on the next turn.
+        collected["qualification_revisit_later"] = skip_once
+        collected.pop("qualification_skip_once", None)
+        return None, None
     if chosen is None:
         revisited = set(collected.get("qualification_revisited") or [])
         chosen = next(
@@ -649,7 +662,11 @@ def next_qualification_question(
             language,
             _line(language, step["en"], step["ms"], step["zh"]),
         )
-        return step["key"], _with_name(text or "", collected)
+        spoken = text or ""
+        label = str(collected.get("name") or "").strip()
+        if label and not label.upper().startswith("SIMULATED"):
+            spoken = _with_name(spoken, {"name": label})
+        return step["key"], spoken
     return None, None
 
 
@@ -703,6 +720,9 @@ def qualification_turn(
         answer="" if filler else (turn_text or ""),
     )
     if not question:
+        if collected.get("qualification_revisit_later"):
+            session["qualification_active"] = True
+            return "Thanks, I have noted that."
         session["qualification_active"] = False
         session["qualification_done"] = True
         session.pop("qualification_last_key", None)

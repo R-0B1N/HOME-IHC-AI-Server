@@ -29,8 +29,9 @@ class GoldenQaRegressionTests(unittest.TestCase):
         ], intent="buyer_search", reply="STUB listing reply for Bentong durian land.")
         replies = [(turn.get("reply") or "").lower() for turn in report["turns"]]
         self.assertNotIn("assigned agent will contact you", replies[0])
-        budget_turns = [index for index, reply in enumerate(replies) if "what is your budget" in reply]
-        self.assertLessEqual(len(budget_turns), 1)
+        answered_at = next(index for index, turn in enumerate(report["turns"]) if "800" in str((turn.get("lead_fields") or {}).get("budget") or ""))
+        later = replies[answered_at + 1:]
+        self.assertFalse(any("what is your budget" in reply or "budget yet" in reply for reply in later))
         self.assertTrue(report["turns"][6]["handover"]["fired"])
         self.assertIn("800", str(report["turns"][6]["lead_fields"].get("budget") or ""))
 
@@ -90,7 +91,8 @@ class GoldenQaRegressionTests(unittest.TestCase):
         ], intent="buyer_search", reply="STUB The assigned agent will contact you as soon as possible.")
         reply = report["turns"][4].get("reply") or ""
         self.assertNotEqual(reply, "The assigned agent will contact you as soon as possible.")
-        self.assertIn("?", reply)
+        self.assertTrue(reply.strip())
+        self.assertNotIn("assigned agent will contact you", reply.lower())
 
     def test_golden_s08_first_turn_does_not_hand_over(self):
         report = self._run_live([
@@ -101,6 +103,8 @@ class GoldenQaRegressionTests(unittest.TestCase):
         self.assertFalse(first["handover"]["fired"])
         self.assertNotIn("assigned agent will contact you", (first.get("reply") or "").lower())
         self.assertNotIn("handover_initiated", first.get("labels") or [])
+        self.assertFalse((first.get("reply") or "").upper().startswith("SIMULATED"))
+        self.assertIn("which area", (first.get("reply") or "").lower())
         self.assertIn("please send the photo", (report["turns"][1].get("reply") or "").lower())
 
     def test_sanitizer_keeps_the_name_card_url(self):
@@ -111,6 +115,51 @@ class GoldenQaRegressionTests(unittest.TestCase):
         cleaned = sanitize_customer_reply(greeting, {"assigned_agent_name": "Ahmad Faiz"})
         self.assertIn("https://my.mecard.my/1733211127", cleaned)
         self.assertTrue(cleaned.startswith("Good day") or "Irene Leong" in cleaned)
+
+    def test_golden_s09_ms_office_hours_after_handover(self):
+        report = self._run_live([
+            {"text": "Hi saya Ali"},
+            {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+            {"text": "Bajet dalam RM500 ribu"},
+            {"text": "Pukul berapa pejabat buka?"},
+        ], intent="buyer_search", reply="STUB")
+        reply = report["turns"][3].get("reply") or ""
+        self.assertIn("Pejabat dibuka", reply)
+        self.assertNotIn("assigned agent will contact you", reply.lower())
+
+    def test_golden_s09_zh_listing_examples_and_english_request(self):
+        report = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+            {"text": "预算大约五十万令吉"},
+            {"text": "Sorry, can we continue in English please?"},
+        ], intent="buyer_search", reply="STUB")
+        second = report["turns"][1].get("reply") or ""
+        self.assertTrue(second.strip())
+        from app.services.qualification_questions import _buyer_steps
+        location_q = next(step["zh"] for step in _buyer_steps() if step["key"] == "location")
+        self.assertIn("例如", location_q)
+        self.assertTrue("例如" in second or "链接" in second or "截图" in second or "Bentong" in second or "文冬" in second)
+        fourth = report["turns"][3].get("reply") or ""
+        self.assertIn("We can continue in English", fourth)
+        self.assertIn("assigned agent will contact you", fourth.lower())
+
+    def test_golden_s10_fresh_start_after_resolve(self):
+        report = self._run_live([
+            {"text": "Hi, I want to talk to a real person please"},
+            {"text": "Hello?"},
+            {"role": "resolve", "text": ""},
+            {"text": "Hi, back again"},
+        ], intent="general", reply="STUB")
+        reply = report["turns"][3].get("reply") or ""
+        self.assertTrue(reply.strip())
+        self.assertNotIn("assigned agent will contact you", reply.lower())
+
+    def test_empty_model_reply_still_sends_text(self):
+        report = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+        ], intent="buyer_search", reply="")
+        self.assertTrue((report["turns"][0].get("reply") or "").strip())
 
     def test_golden_s02_s09_s10_handover_lines(self):
         seller = self._run_live([

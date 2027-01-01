@@ -35,6 +35,8 @@ def handover_flags_present(state: Optional[dict]) -> bool:
         return False
     if any(state.get(key) for key in PHOTO_HANDOVER_STATE_KEYS):
         return True
+    if state.get("handover_completed") or state.get("public_handover_line") or state.get("bypass_ai"):
+        return True
     return state.get("handover_requested") == "photo_no_match"
 
 
@@ -45,6 +47,8 @@ def metadata_without_handover(metadata: Optional[dict]) -> dict:
     cleaned["handover_completed"] = False
     cleaned.pop("locked_intent", None)
     cleaned.pop("locked_lead_temp", None)
+    cleaned.pop("bypass_ai", None)
+    cleaned.pop("public_handover_line", None)
     return cleaned
 
 
@@ -61,6 +65,10 @@ def clear_handover_flags(session: Optional[dict]) -> dict:
     session.pop("locked_intent", None)
     session.pop("locked_lead_temp", None)
     session.pop("post_handover_concierge", None)
+    session.pop("public_handover_line", None)
+    session.pop("human_pause", None)
+    session.pop("bypass_ai", None)
+    session["handover"] = False
     if session.get("state") == "HANDED_OVER":
         session["state"] = "IN_PROGRESS"
     return session

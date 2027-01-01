@@ -1316,7 +1316,10 @@ def _simple_post_handover_answer(text: str, language: str, collected: dict, sess
     if any(word in raw for word in complicated):
         return None
     lang = language if language in {"en", "ms", "zh"} else "en"
-    if any(word in raw for word in ("office hour", "opening hour", "what time", "buka", "waktu pejabat", "营业")):
+    if any(word in raw for word in (
+        "office hour", "opening hour", "what time", "buka", "waktu pejabat", "营业",
+        "pukul", "pejabat", "几点", "幾點", "办公", "辦公", "open",
+    )):
         return {
             "en": "The office is open Monday to Friday, 9am to 6pm.",
             "ms": "Pejabat dibuka Isnin hingga Jumaat, 9 pagi hingga 6 petang.",
@@ -1457,7 +1460,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         if session.get("photo_invite_sent"):
             invite = "Great, I'm ready when you are."
         else:
-            invite = "Yes, please send the photo."
+            invite = {
+                "en": "Sure, please send the photo here and I'll check it for you.",
+                "ms": "Baik, sila hantar gambar di sini dan saya akan semak untuk anda.",
+                "zh": "好的，请把照片发到这里，我帮您查看。",
+            }.get(resolve_customer_language(session, actual_text, conversation_history), "Sure, please send the photo here and I'll check it for you.")
             session["photo_invite_sent"] = True
         return {
             "response": invite,
@@ -1685,7 +1692,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # Step 1 / 2 Category Selection Detection
     explicit_category = None
     if re.search(r'^(?:1|1\.|1\)|🙋?\s*(?:personal\s+buyer|buyer|pembeli|买家|个人买家))$', raw_lower) or any(
-        phrase in raw_lower for phrase in ["personal buyer", "pembeli peribadi", "个人买家", "我是买家", "i am a buyer", "i'm a buyer", "i am buyer"]
+        phrase in raw_lower for phrase in ["personal buyer", "pembeli peribadi", "个人买家", "我是买家", "i am a buyer", "i'm a buyer", "i am buyer", "我想买", "我想在", "nak beli"]
     ):
         explicit_category = "buyer"
     elif re.search(r'^(?:2|2\.|2\)|🤝?\s*(?:property\s+agent|agent|broker|ejen|中介|房产经纪))$', raw_lower) or any(
@@ -1937,7 +1944,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             or "？" in (own_words or raw_text or "")
             or re.search(r"\b(?:looking for|durian|listing|acre)\b", (own_words or raw_text or "").lower())
         )
-        listing_question = bool(
+        short_answer = len(" ".join((own_words or raw_text or "").split()).split()) <= 4 and "?" not in (own_words or raw_text or "")
+        listing_question = (not short_answer) and bool(
             "?" in (own_words or raw_text or "")
             or "？" in (own_words or raw_text or "")
             or re.search(r"\b(?:price|how much|listing|available)\b", (own_words or raw_text or "").lower())
@@ -2500,17 +2508,31 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if mentioned and not any(town in customer_towns for town in mentioned):
                 continue
             kept_sentences.append(sentence)
-        if kept_sentences:
-            response_text = " ".join(kept_sentences)
+        response_text = " ".join(kept_sentences)
+
+    filled_questions = []
+    if collected_data.get("budget") or collected_data.get("buyer_budget") or collected_data.get("buyer_budget_grounded"):
+        filled_questions.append("budget")
+    if collected_data.get("expected_rent") or collected_data.get("expected_rent_grounded"):
+        filled_questions.append("rent")
+    if collected_data.get("selling_timeline") or collected_data.get("available_from"):
+        filled_questions.append("available")
+    if filled_questions and response_text and ("?" in response_text or "？" in response_text):
+        kept = []
+        for sentence in re.split(r"(?<=[?？.])\s+", response_text):
+            low = sentence.lower()
+            if any(word in low for word in filled_questions) and ("?" in sentence or "？" in sentence):
+                continue
+            kept.append(sentence)
+        if kept:
+            response_text = " ".join(kept).strip()
 
     pending_question = session.pop("pending_qualification_question", None)
-    if (
-        pending_question
-        and not handover
-        and "?" not in (response_text or "")
-        and "？" not in (response_text or "")
-    ):
-        response_text = f"{response_text} {pending_question}".strip()
+    if pending_question and not handover and pending_question not in (response_text or ""):
+        if "?" not in (response_text or "") and "？" not in (response_text or ""):
+            response_text = f"{response_text} {pending_question}".strip()
+        elif "?" not in pending_question:
+            response_text = f"{response_text} {pending_question}".strip()
 
     return {
         "response": response_text,

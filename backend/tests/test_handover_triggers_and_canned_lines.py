@@ -225,11 +225,11 @@ class CannedLineTests(unittest.TestCase):
         self.assertIn("residential", first.lower())
         self.assertEqual(first.count("?"), 1)
         second = qualification_turn(session, collected, None, "en", turn_text="Residential")
-        self.assertIn("property you are interested", second.lower())
-        third = qualification_turn(session, collected, None, "en", turn_text="Yes")
-        self.assertIn("yourself", third.lower())
-        fourth = qualification_turn(session, collected, None, "en", turn_text="For myself")
-        self.assertIn("personal name or a company", fourth.lower())
+        self.assertIn("yourself", second.lower())
+        third = qualification_turn(session, collected, None, "en", turn_text="For myself")
+        self.assertIn("personal name or a company", third.lower())
+        fourth = qualification_turn(session, collected, None, "en", turn_text="Personal name")
+        self.assertIn("full name", fourth.lower())
         commercial = {}
         session_c, collected_c = {}, {"customer_category": "tenant", "property_type": "commercial shop", "location": "Raub"}
         collected_c["tenant_answers"] = {"listing_link": "no", "location": "Raub", "property_type": "commercial shop"}
