@@ -66,6 +66,7 @@ def clear_handover_flags(session: Optional[dict]) -> dict:
     session.pop("locked_lead_temp", None)
     session.pop("post_handover_concierge", None)
     session.pop("public_handover_line", None)
+    session.pop("handover_event_fired", None)
     session.pop("human_pause", None)
     session.pop("bypass_ai", None)
     session["handover"] = False
