@@ -222,14 +222,14 @@ class CannedLineTests(unittest.TestCase):
     def test_tenant_intake_follows_the_signed_order_one_question_at_a_time(self):
         session, collected = {}, {"customer_category": "tenant"}
         first = qualification_turn(session, collected, None, "en", turn_text="")
-        self.assertIn("screenshot", first.lower())
+        self.assertIn("residential", first.lower())
         self.assertEqual(first.count("?"), 1)
-        second = qualification_turn(session, collected, None, "en", turn_text="No link")
-        self.assertIn("bentong", second.lower())
-        third = qualification_turn(session, collected, None, "en", turn_text="Bentong")
-        self.assertIn("residential", third.lower())
-        fourth = qualification_turn(session, collected, None, "en", turn_text="Residential")
-        self.assertIn("property you are interested", fourth.lower())
+        second = qualification_turn(session, collected, None, "en", turn_text="Residential")
+        self.assertIn("property you are interested", second.lower())
+        third = qualification_turn(session, collected, None, "en", turn_text="Yes")
+        self.assertIn("yourself", third.lower())
+        fourth = qualification_turn(session, collected, None, "en", turn_text="For myself")
+        self.assertIn("personal name or a company", fourth.lower())
         commercial = {}
         session_c, collected_c = {}, {"customer_category": "tenant", "property_type": "commercial shop", "location": "Raub"}
         collected_c["tenant_answers"] = {"listing_link": "no", "location": "Raub", "property_type": "commercial shop"}

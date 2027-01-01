@@ -229,7 +229,9 @@ def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
     names, phones = _staff_identifiers(session)
     if not names and not phones:
         return cleaned
-    parts = re.split(r"(?<=[.!?。！？\n])", cleaned)
+    protected = cleaned.replace("https://", "https://").replace("mecard.my", "mecard\u2024my")
+    parts = re.split(r"(?<=[.!?。！？\n])", protected)
+    parts = [part.replace("mecard\u2024my", "mecard.my") for part in parts]
     kept = []
     changed = False
     for part in parts:
@@ -1802,6 +1804,7 @@ class ConversationQueueProcessor:
             handover_initiated = False
             lead_temp = "Warm" if str(lead_temp).lower() == "hot" else lead_temp
             response_text = sanitize_unverified_reply(response_text)
+            session["public_handover_line"] = True
             try:
                 SessionManager.save_session(phone_number, session)
             except Exception:
@@ -2125,9 +2128,13 @@ class ConversationQueueProcessor:
             if label_intent in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
                 labels_to_apply.append(label_intent)
 
-            if photo_no_match or keep_photo_handover_labels or handover_initiated:
+            if handover_initiated or photo_no_match or keep_photo_handover_labels:
                 for sticky in PHOTO_HANDOVER_LABELS:
-                    if sticky not in labels_to_apply and (photo_no_match or keep_photo_handover_labels or sticky == "handover_initiated" and handover_initiated):
+                    if sticky not in labels_to_apply and (
+                        photo_no_match
+                        or keep_photo_handover_labels
+                        or sticky == "handover_initiated" and handover_initiated
+                    ):
                         labels_to_apply.append(sticky)
 
             if handover_initiated:
@@ -2492,7 +2499,7 @@ class ConversationQueueProcessor:
             or (handover_result or {}).get("reason") == "photo_no_match"
             or agent_result.get("handover_reason") == "photo_no_match"
         )
-        if (handover_initiated or bool(agent_result.get("handover"))) and not photo_handover_turn:
+        if (handover_initiated or session.pop("public_handover_line", False)) and not photo_handover_turn:
             from app.services.agent_logic import signed_customer_line
 
             response_text = signed_customer_line(session.get("language") or "en")
@@ -2518,8 +2525,13 @@ class ConversationQueueProcessor:
             first_contact=first_contact,
             preserve=bool(photo_turn and turn_has_image),
         )
-        if (response_text or "").startswith("mecard.my/"):
-            response_text = "https://my." + response_text
+        if "digital name card" in (response_text or "").lower() or "mecard.my" in (response_text or ""):
+            if "https://my.mecard.my/" not in response_text and "mecard.my/" in response_text:
+                response_text = response_text.replace("mecard.my/", "https://my.mecard.my/", 1)
+        elif (response_text or "").startswith("mecard.my/") or (response_text or "").startswith("https://my.mecard.my/"):
+            from app.services.system_prompts import get_multilingual_greeting
+
+            response_text = get_multilingual_greeting(session.get("language") or "en", contact_name)
         from app.services.system_prompts import is_explicit_handover_request
 
         if handover_result and is_explicit_handover_request(turn_text or ""):

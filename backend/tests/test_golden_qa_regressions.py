@@ -1,0 +1,137 @@
+"""Golden live-path checks for QA behaviours verified in PR55-PR59.
+
+The conversation LLM is stubbed. Question choice must come from the intake
+state machine, so a later change cannot silently undo an earlier fix.
+"""
+
+import os
+import sys
+import unittest
+
+backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if backend_dir not in sys.path:
+    sys.path.insert(0, backend_dir)
+
+from tests.test_qa_rerun_regressions import QaRerunRegressionTests
+
+
+class GoldenQaRegressionTests(unittest.TestCase):
+    _run_live = QaRerunRegressionTests._run_live
+    def test_golden_s01_budget_is_not_reasked(self):
+        report = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+            {"text": "Jason"},
+            {"text": "From KL"},
+            {"text": "No name card"},
+            {"text": "Looking for durian land in Bentong for weekend farming"},
+            {"text": "Around RM 800k"},
+        ], intent="buyer_search", reply="STUB listing reply for Bentong durian land.")
+        replies = [(turn.get("reply") or "").lower() for turn in report["turns"]]
+        self.assertNotIn("assigned agent will contact you", replies[0])
+        budget_turns = [index for index, reply in enumerate(replies) if "what is your budget" in reply]
+        self.assertLessEqual(len(budget_turns), 1)
+        self.assertTrue(report["turns"][6]["handover"]["fired"])
+        self.assertIn("800", str(report["turns"][6]["lead_fields"].get("budget") or ""))
+
+    def test_golden_s03_tenant_order(self):
+        report = self._run_live([
+            {"text": "Hi, looking for a house to rent in Bentong"},
+            {"text": "Residential, for my family"},
+            {"text": "For myself, personal name"},
+        ], intent="tenant_search", reply="STUB What is your monthly rental budget? How many beds?")
+        first = (report["turns"][0].get("reply") or "").lower()
+        second = (report["turns"][1].get("reply") or "").lower()
+        self.assertNotIn("monthly rental budget", first)
+        self.assertNotIn("bed", second)
+        self.assertNotIn("bath", second)
+        joined = " ".join((turn.get("reply") or "").lower() for turn in report["turns"])
+        self.assertIn("personal name or a company", joined)
+        self.assertFalse(report["turns"][0]["handover"]["fired"])
+        self.assertEqual(report["turns"][0]["lead_fields"].get("category"), "tenant")
+
+    def test_golden_s04_owner_then_rent(self):
+        report = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+            {"text": "1,600 sq ft ground floor, asking RM2,500 a month, available from February"},
+        ], intent="seller_intake", reply="STUB Which street or landmark is the shoplot on?")
+        replies = [(turn.get("reply") or "").lower() for turn in report["turns"]]
+        self.assertIn("property owner", replies[0])
+        self.assertTrue(any("rent do you expect" in reply for reply in replies))
+        self.assertFalse(any("street or landmark" in reply for reply in replies))
+        self.assertTrue(report["turns"][4]["handover"]["fired"])
+        self.assertEqual(report["turns"][4]["lead_fields"].get("expected_rent"), "RM2,500")
+
+    def test_golden_s05_greeting_town_and_budget(self):
+        report = self._run_live([
+            {"text": "Hi, I'm an agent, my buyer is looking for land in Raub"},
+            {"text": "Agricultural land, about 10 acres, budget RM1.5 mil, investment"},
+            {"text": "QA Agent, from Test Realty, REN 00000"},
+            {"text": "Company name"},
+        ], intent="agent_inquiry", reply="STUB We have land in Temerloh.")
+        first = report["turns"][0].get("reply") or ""
+        self.assertNotIn("temerloh", first.lower())
+        self.assertNotIn("budget", (report["turns"][3].get("reply") or "").lower())
+        greeting = self._run_live([{"text": "Hi"}], intent="general")
+        card = greeting["turns"][0].get("reply") or ""
+        self.assertTrue(card.startswith("Good day") or "Irene Leong" in card)
+        self.assertIn("https://my.mecard.my/1733211127", card)
+
+    def test_golden_s07_resolve_resumes_intake(self):
+        report = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+            {"role": "agent", "text": "Hi, this is Irene's colleague, I'll help you from here"},
+            {"role": "resolve", "text": ""},
+            {"text": "Hi again, still interested in Bentong land"},
+        ], intent="buyer_search", reply="STUB The assigned agent will contact you as soon as possible.")
+        reply = report["turns"][4].get("reply") or ""
+        self.assertNotEqual(reply, "The assigned agent will contact you as soon as possible.")
+        self.assertIn("?", reply)
+
+    def test_golden_s08_first_turn_does_not_hand_over(self):
+        report = self._run_live([
+            {"text": "Hi, I'm a buyer"},
+            {"text": "Can I send you a photo?"},
+        ], intent="buyer_search", reply="STUB The assigned agent will contact you as soon as possible.")
+        first = report["turns"][0]
+        self.assertFalse(first["handover"]["fired"])
+        self.assertNotIn("assigned agent will contact you", (first.get("reply") or "").lower())
+        self.assertNotIn("handover_initiated", first.get("labels") or [])
+        self.assertIn("please send the photo", (report["turns"][1].get("reply") or "").lower())
+
+    def test_sanitizer_keeps_the_name_card_url(self):
+        from app.services.conversation_processor import sanitize_customer_reply
+        from app.services.system_prompts import get_multilingual_greeting
+
+        greeting = get_multilingual_greeting("en", "QA")
+        cleaned = sanitize_customer_reply(greeting, {"assigned_agent_name": "Ahmad Faiz"})
+        self.assertIn("https://my.mecard.my/1733211127", cleaned)
+        self.assertTrue(cleaned.startswith("Good day") or "Irene Leong" in cleaned)
+
+    def test_golden_s02_s09_s10_handover_lines(self):
+        seller = self._run_live([
+            {"text": "Hi saya QA"},
+            {"text": "Can help to selle my father's house at bentong ?"},
+            {"text": "Location: Bentong. Property type: Double storey house. Selling price: Estimated RM600,000."},
+        ], intent="seller_intake", reply="STUB")
+        self.assertTrue(seller["turns"][2]["handover"]["fired"])
+        self.assertEqual(seller["turns"][2].get("reply"), "The assigned agent will contact you as soon as possible.")
+        chinese = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+            {"text": "预算大约五十万令吉"},
+        ], intent="buyer_search", reply="STUB")
+        self.assertTrue(chinese["turns"][2]["handover"]["fired"])
+        self.assertIn("buyer", chinese["turns"][2]["labels"])
+        human = self._run_live([
+            {"text": "Hi, I want to talk to a real person please"},
+        ], intent="general", reply="STUB")
+        self.assertTrue(human["turns"][0]["handover"]["fired"] or "assigned agent" in (human["turns"][0].get("reply") or "").lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

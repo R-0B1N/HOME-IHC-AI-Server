@@ -199,32 +199,14 @@ def _tenant_kind(collected: dict) -> str:
 def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
     """One rental question per turn, in the signed step order."""
     collected = collected or {}
-    steps = [
-        _q(
-            "listing_link",
-            "Do you have a property link or screenshot to send?",
-            "Adakah anda ada pautan hartanah atau tangkapan skrin untuk dihantar?",
-            "您有房产链接或截图可以发给我吗？",
-        ),
-        _q(
-            "location",
-            "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.",
-            "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.",
-            "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。",
-            "location",
-            "current_location",
-            "buyer_location",
-        ),
-        _q(
-            "property_type",
-            "What type of property are you looking for? Residential, commercial, or industrial.",
-            "Jenis hartanah apa yang anda cari? Kediaman, komersial, atau perindustrian.",
-            "您想找哪一类房产？住宅、商业，还是工业？",
-            "property_type",
-        ),
-    ]
+    steps = []
     kind = _tenant_kind(collected)
     budget = _budget_step()
+    if not kind:
+        steps.extend([
+            _q("property_type", "What type of property are you looking for? Residential, commercial, industrial, or land.", "Jenis hartanah apa yang anda cari? Kediaman, komersial, perindustrian, atau tanah.", "您想找哪一类房产？住宅、商业、工业，还是土地？", "property_type"),
+            _q("location", "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.", "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.", "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。", "location"),
+        ])
     if kind == "residential":
         # Step 2 entity, then Step 3 background, then Step 4. Location is
         # already Step 1, so the first Step 4 question asked is the budget.
@@ -259,6 +241,15 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
             _q("move_in", "What is the intended move-in date?", "Bilakah tarikh masuk yang dimaksudkan?", "您预计什么时候入住？", "move_in_date"),
             _q("duration", "How long do you intend to rent?", "Berapa lama anda berniat untuk menyewa?", "您打算租多久？"),
             _q("pax", "How many people will stay there?", "Berapa orang yang akan tinggal di situ?", "将有几位与您一起入住？"),
+            _q(
+                "location",
+                "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.",
+                "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.",
+                "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。",
+                "location",
+                "current_location",
+                "buyer_location",
+            ),
             budget,
             _q("residence_type", "Which residential type do you want? For example a single-storey house, double-storey house, apartment, condominium, or bungalow land.", "Jenis kediaman mana yang anda mahu? Contohnya rumah satu tingkat, rumah dua tingkat, apartmen, kondominium, atau tanah banglo.", "您想要哪一种住宅？例如单层排屋、双层排屋、公寓、共管公寓，或别墅地。"),
             _q("furnishing", "Do you want it fully furnished, partially furnished, or unfurnished?", "Adakah anda mahu perabot penuh, separa, atau tanpa perabot?", "您希望全装修、部分装修，还是不带家具？"),
@@ -266,6 +257,7 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
         ])
     elif kind == "commercial":
         steps.extend([
+            _q("location", "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.", "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.", "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。", "location"),
             _q("company_card", "May I have the company name card?", "Boleh saya dapatkan kad nama syarikat?", "请问可以发我您的公司名片吗？"),
             _q("business_nature", "What is the nature of the business?", "Apakah jenis perniagaan itu?", "您公司的业务性质是什么？"),
             _q("contact_person", "Who is the contact person?", "Siapakah orang yang boleh dihubungi?", "请问您的联系人是谁？"),
@@ -278,6 +270,7 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
         ])
     elif kind == "industrial":
         steps.extend([
+            _q("location", "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.", "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.", "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。", "location"),
             _q("company_card", "May I have the company name card?", "Boleh saya dapatkan kad nama syarikat?", "请问可以发我您的公司名片吗？"),
             _q("business_nature", "What is the nature of the business?", "Apakah jenis perniagaan itu?", "您公司的业务性质是什么？"),
             _q("operations", "What type of operations or storage do you need?", "Apakah jenis operasi atau penyimpanan yang anda perlukan?", "您需要哪一种作业或仓储？"),
@@ -293,6 +286,7 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
         # Lease land has no background step. Budget is the first requirement
         # after the location already stored in Step 1.
         steps.extend([
+            _q("location", "Which area do you prefer? Bentong, Temerloh / Mentakab, or Raub.", "Kawasan mana yang anda minati? Bentong, Temerloh / Mentakab, atau Raub.", "您想看哪个地区？文冬、淡马鲁 / 文德甲，还是劳勿。", "location"),
             budget,
             _q("land_type", "Is the land industrial or commercial?", "Adakah tanah itu perindustrian atau komersial?", "您要的地是工业地还是商业地？"),
             _q("land_size", "What land size do you need?", "Berapakah keluasan tanah yang anda perlukan?", "您需要多大的土地？"),
@@ -523,6 +517,14 @@ def _absorb_asked_answer(collected: dict, last_key: Optional[str], text: str) ->
     elif last_key == "agency_card":
         collected["agency_card_answered"] = True
         collected["agency_card"] = raw[:120]
+    elif last_key in {"budget", "client_budget", "monthly_budget"}:
+        from app.services.role_contract import own_buyer_budget, own_rent_budget
+
+        amount = own_buyer_budget(raw) or own_rent_budget(raw)
+        if amount:
+            collected["budget"] = amount
+            collected["buyer_budget"] = amount
+            collected["buyer_budget_grounded"] = True
 
 
 def _note_unanswered(collected: dict, last_key: Optional[str]) -> None:
@@ -568,6 +570,17 @@ def next_qualification_question(
         role_now = (role or "").strip().lower()
         if role_now in {"tenant", "renter"}:
             _absorb_tenant_fields(collected, answer)
+        if role_now in {"agent", "broker", "buyer"}:
+            from app.services.role_contract import own_buyer_budget
+
+            amount = own_buyer_budget(answer)
+            mil = re.search(r"(?:rm\s*)?(\d+(?:\.\d+)?)\s*mil", str(answer or ""), re.IGNORECASE)
+            if mil:
+                amount = f"RM{int(float(mil.group(1)) * 1_000_000):,}"
+            if amount and amount != "RM1.5":
+                collected["budget"] = amount
+                collected["buyer_budget"] = amount
+                collected["buyer_budget_grounded"] = True
         if role_now == "landlord":
             _remember_landlord_answer(collected, answer)
         asked = next((step for step in _steps_for(role, collected) if step["key"] == last_key), None)
