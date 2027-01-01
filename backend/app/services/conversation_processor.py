@@ -302,6 +302,128 @@ def fallback_next_question(session: Optional[dict] = None) -> str:
     return "Which area are you looking in?"
 
 
+def _sim_event(name: str) -> None:
+    try:
+        from app.services.chatwoot import _simulator_capture
+
+        _simulator_capture(name)
+    except Exception:
+        pass
+
+
+def _customer_language(session: dict, turn_text: str = "") -> str:
+    stored = str(session.get("language") or "").strip().lower()
+    try:
+        from app.services.system_prompts import detect_customer_language
+
+        detected = detect_customer_language(turn_text or "")
+    except Exception:
+        detected = ""
+    if detected in {"ms", "zh"}:
+        return detected
+    if stored in {"en", "ms", "zh"}:
+        return stored
+    return "en"
+
+
+def _opening_card(session: dict, turn_text: str = "") -> bool:
+    blob = f"{turn_text or ''} {session.get('last_customer_text') or ''}".strip().lower()
+    words = blob.split()
+    return len(words) <= 4 and any(word in {"hi", "hello", "hey", "hai", "halo"} or word.startswith("你好") for word in words)
+
+
+def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text: str = "") -> str:
+    """Last step before a customer reply leaves. Every send path must use this."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    language = _customer_language(session, turn_text)
+    turn = str(turn_text or "")
+
+    if "mecard.my" in reply and not reply.lower().startswith(("http://", "https://", "mecard.my/")):
+        return reply
+
+    if not reply:
+        reply = fallback_next_question(session)
+        logger.error("empty customer reply replaced with a deterministic fallback")
+        _sim_event("empty_reply_fallback")
+        _sim_event("send_invariant_empty")
+
+    if "assigned agent will contact you" in reply.lower() and not session.get("handover_event_fired"):
+        reply = re.sub(
+            r"(?i)(?:the )?assigned agent will contact you as soon as possible\.?",
+            "",
+            reply,
+        ).strip() or fallback_next_question(session)
+        _sim_event("send_invariant_signed_line")
+
+    broken_open = bool(re.match(r"^(?:https?://|mecard\.my/|my\.mecard\.my/)", reply, re.IGNORECASE))
+    if broken_open or (reply[:1].islower() and "mecard" in reply):
+        if _opening_card(session, turn) or "mecard" in reply:
+            from app.services.system_prompts import get_multilingual_greeting
+
+            reply = get_multilingual_greeting(language, None)
+            _sim_event("send_invariant_opening")
+    elif reply and reply[0] in ").,;:":
+        reply = reply.lstrip(").,;: ").strip()
+        _sim_event("send_invariant_midsentence")
+
+    photo_pending = bool(session.get("photo_invite_sent")) and (
+        " ".join(turn.lower().split()) in {"sure", "ok", "okay", "yes", "ya", "boleh", "好", "好的"}
+        or "photo" in reply.lower()
+        or "gambar" in reply.lower()
+        or "照片" in reply
+    )
+    direct_answer = bool(
+        ("?" in turn or "？" in turn or re.search(r"\b(?:pukul berapa|office hours|buka)\b|几点|营业", turn, re.IGNORECASE))
+        and not re.search(r"info|介绍|资料|maklumat|listing", turn, re.IGNORECASE)
+    )
+
+    sentences = [part.strip() for part in re.split(r"(?<=[?？.。])\s+", reply) if part.strip()]
+    kept = []
+    questions = 0
+    changed = False
+    drop_option_tail = False
+    for sentence in sentences:
+        if drop_option_tail and "?" not in sentence and "？" not in sentence and re.search(
+            r"residential|commercial|industrial|agricultural|kediaman|住宅|商业",
+            sentence,
+            re.IGNORECASE,
+        ):
+            drop_option_tail = False
+            changed = True
+            continue
+        drop_option_tail = False
+        is_question = "?" in sentence or "？" in sentence
+        english_question = is_question and language in {"ms", "zh"} and not re.search(r"[\u4e00-\u9fff]", sentence) and not re.search(
+            r"\b(?:anda|bajet|hartanah|kawasan|sewa|boleh)\b", sentence, re.IGNORECASE
+        )
+        intake_question = is_question and bool(re.search(
+            r"which area|what type|budget|bajet|预算|location|located|property owner|pemilik|jenis",
+            sentence,
+            re.IGNORECASE,
+        ))
+        if english_question or ((photo_pending or direct_answer) and intake_question):
+            changed = True
+            drop_option_tail = True
+            continue
+        if is_question:
+            if questions >= 1:
+                changed = True
+                continue
+            questions += 1
+        kept.append(sentence)
+    if changed:
+        reply = " ".join(kept).strip()
+        _sim_event("send_invariant_question")
+    if not reply:
+        reply = fallback_next_question(session)
+        _sim_event("empty_reply_fallback")
+    if language in {"ms", "zh"} and reply and not re.search(r"[\u4e00-\u9fff]", reply) and language == "zh" and "预算" not in reply and "?" in reply:
+        reply = fallback_next_question({**session, "language": language})
+        _sim_event("send_invariant_language")
+    return reply
+
+
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
     """The signed line may leave only after a handover event on this conversation."""
     session = session if isinstance(session, dict) else {}
@@ -2237,21 +2359,27 @@ class ConversationQueueProcessor:
                 SessionManager.save_session(phone_number, live_session)
             except Exception:
                 pass
-            response_text = enforce_signed_line_invariant(response_text, live_session)
-            if not str(response_text or "").strip():
-                response_text = fallback_next_question(live_session)
-                logger.error("empty customer reply replaced with a deterministic fallback conv=%s", conversation_id)
-                try:
-                    from app.services.chatwoot import _simulator_capture
-
-                    _simulator_capture("empty_reply_fallback", conversation_id=conversation_id)
-                except Exception:
-                    pass
+            response_text = finalize_customer_reply(
+                response_text,
+                live_session,
+                turn_text=getattr(self, "_turn_text", "") or "",
+            )
             send_message(conversation_id, response_text)
             self._reply_claimed = True
         except Exception as me:
             logger.error(f"Failed to send response message to conv {conversation_id}: {me}")
-            self._release_public_reply()
+            try:
+                live_session = SessionManager.get_session(phone_number) or {}
+            except Exception:
+                live_session = {}
+            try:
+                send_message(
+                    conversation_id,
+                    finalize_customer_reply("", live_session, turn_text=getattr(self, "_turn_text", "") or ""),
+                )
+                self._reply_claimed = True
+            except Exception:
+                self._release_public_reply()
 
         # 3. Viewing Form Dispatch
         if agent_result.get("schedule_viewing") and customer:

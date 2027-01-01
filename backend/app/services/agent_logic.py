@@ -919,37 +919,118 @@ def customer_sign_reply(
     return photo
 
 
+_CROP_WORDS = (
+    ("durian", ("durian", "榴莲")),
+    ("rubber", ("rubber", "getah", "橡胶")),
+    ("agricultural", ("agricultural", "pertanian", "农业")),
+    ("residential", ("residential", "house", "rumah", "住宅")),
+)
+
+
+def _listing_crop(collected: dict, session: dict) -> str:
+    blob = " ".join(
+        str(part or "")
+        for part in (
+            collected.get("property_type"),
+            collected.get("buyer_property_type"),
+            session.get("last_customer_text"),
+        )
+    ).lower()
+    for crop, words in _CROP_WORDS:
+        if any(word in blob for word in words):
+            return crop
+    return ""
+
+
+def _rank_listings(listings: list, crop: str) -> list:
+    if not crop:
+        return list(listings or [])
+    words = dict(_CROP_WORDS).get(crop) or (crop,)
+
+    def score(item):
+        if not isinstance(item, dict):
+            return 0
+        blob = " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "property_type_sub", "property_category")
+        ).lower()
+        return 1 if any(word in blob for word in words) else 0
+
+    ranked = sorted(list(listings or []), key=score, reverse=True)
+    matched = [item for item in ranked if score(item)]
+    return matched or ranked
+
+
+def _listing_line(item: dict, language: str, town: str) -> str:
+    title = str(item.get("title") or "").strip()
+    acres = item.get("land_area_acres")
+    if acres is None:
+        acres = item.get("acres")
+    price = item.get("asking_price_myr")
+    if price is None:
+        price = item.get("price")
+    kind = str(item.get("property_type_sub") or "").strip()
+    kind_ms = kind.replace("Rubber land", "tanah getah").replace("Durian Land", "tanah durian").replace("Development Land", "tanah pembangunan")
+    kind_zh = kind.replace("Rubber land", "橡胶地").replace("Durian Land", "榴莲地").replace("Development Land", "发展地")
+    acre_bit = ""
+    if acres not in (None, ""):
+        acre_bit = f"{float(acres):g}"
+    price_bit = f"RM{int(float(price)):,}" if price not in (None, "") else ""
+    if language == "ms":
+        bits = [part for part in (
+            f"{kind_ms or 'Hartanah'}",
+            f"{acre_bit} ekar" if acre_bit else "",
+            f"di {town}" if town else "",
+            price_bit,
+        ) if part]
+        return ", ".join(bits)
+    if language == "zh":
+        bits = [part for part in (
+            f"{town}" if town else "",
+            f"{acre_bit}英亩" if acre_bit else "",
+            kind_zh or "房产",
+            price_bit,
+        ) if part]
+        return "，".join(bits)
+    bits = [title or kind or "Listing"]
+    if acre_bit:
+        bits.append(f"{acre_bit} acres")
+    if town:
+        bits.append(town)
+    if price_bit:
+        bits.append(price_bit)
+    return ", ".join(bits)
+
+
 def _deterministic_listing_reply(collected: dict, language: str, session: dict) -> str:
     """Named listings for a known town, then exactly one next intake question."""
     town = str(collected.get("location") or collected.get("buyer_location") or "").strip()
     if not town:
         return ""
-    criteria = {"location": town}
-    ptype = collected.get("property_type") or collected.get("buyer_property_type")
-    if ptype:
+    crop = _listing_crop(collected, session)
+    criteria = {"location": town, "query_text": session.get("last_customer_text") or "", "raw_text": session.get("last_customer_text") or ""}
+    ptype = collected.get("property_type") or collected.get("buyer_property_type") or crop
+    if crop in {"durian", "rubber"}:
+        criteria["property_type"] = crop
+    elif ptype:
         criteria["property_type"] = ptype
     try:
-        listings = search_properties(criteria, limit=3) or []
+        listings = search_properties(criteria, limit=8) or []
     except Exception:
         listings = []
+    if not listings and crop:
+        try:
+            listings = search_properties({"location": town, "query_text": crop, "raw_text": session.get("last_customer_text") or ""}, limit=8) or []
+        except Exception:
+            listings = []
+    listings = _rank_listings(listings, crop)
     lines = []
     for item in listings[:3]:
         if not isinstance(item, dict):
             continue
-        title = str(item.get("title") or "").strip()
-        if not title:
-            continue
-        bits = [title]
-        acres = item.get("land_area_acres")
-        if acres:
-            bits.append(f"{acres:g} acres" if language == "en" else (f"{acres:g} ekar" if language == "ms" else f"{acres:g}英亩"))
-        kind = item.get("property_type_sub") or ""
-        if kind and kind.lower() not in title.lower():
-            bits.append(str(kind))
-        price = item.get("asking_price_myr")
-        if price:
-            bits.append(f"RM{int(price):,}")
-        lines.append(", ".join(bits))
+        line = _listing_line(item, language, town)
+        if line:
+            lines.append(line)
     if lines:
         if language == "ms":
             lead = "Berikut ialah hartanah yang sepadan: " + "; ".join(lines) + "."
@@ -1574,6 +1655,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         }
     captionless_photo = _is_captionless_photo(actual_text, images)
     customer_lang = resolve_customer_language(session, actual_text, conversation_history)
+    session["language"] = customer_lang
 
     # 1. Payload Name Hook & Self-Introduction Extraction — populate name if valid
     if collected_data.get("name") and not is_valid_name(str(collected_data.get("name"))):
@@ -2007,6 +2089,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
     _lock_explicit_persona(session, collected_data, raw_text, explicit_category)
+    locked_now = str(session.get("persona_locked") or "").strip().lower()
+    if locked_now in {"buyer", "seller", "landlord", "tenant", "agent"}:
+        collected_data["customer_category"] = "tenant" if locked_now == "tenant" else locked_now
+        session["current_agent"] = "RENTER" if locked_now == "tenant" else locked_now.upper()
     if re.search(
         r"\b(?:listing|link|screenshot|saw your|this property|this land)\b|链接|截图",
         own_words or raw_text or "",

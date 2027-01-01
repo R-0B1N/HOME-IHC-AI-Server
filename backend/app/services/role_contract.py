@@ -783,6 +783,11 @@ def sanitize_unverified_reply(text: str) -> str:
     """
     if not text:
         return text
+    # The opening name card names Irene as a Senior Property Agent. That title
+    # is not a handover promise, and the URL contains dots the promise pattern
+    # would otherwise cut at.
+    if "mecard.my" in text or "digital name card" in text.lower() or "kad nama digital" in text.lower() or "电子名片" in text:
+        return text
     if not _SIGNED_HANDOVER_KEEP.search(text):
         cleaned = _PROMISE_SENTENCE.sub("", text)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
