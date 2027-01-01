@@ -144,6 +144,62 @@ def _simulator_capture(kind, **fields):
     return record(kind, **fields)
 
 
+class _CapturedChatwootResponse:
+    """Stand-in response used when a simulator conversation must not touch the network."""
+
+    def __init__(self, payload):
+        self.status_code = 200
+        self._payload = payload
+        self.content = b"{}"
+        self.text = "{}"
+        self.headers = {}
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+    def close(self):
+        return None
+
+
+def _simulator_http_active() -> bool:
+    from app.services.outbound_capture import capture_events
+
+    return capture_events.get() is not None
+
+
+def _captured_payload(url: str):
+    path = str(url or "")
+    if path.rstrip("/").endswith("/agents") or "/agents?" in path:
+        return []
+    if "/messages" in path and "/conversations/" in path:
+        return {"payload": []}
+    if "/contacts/search" in path or path.rstrip("/").endswith("/contacts"):
+        return {"payload": []}
+    if "/conversations/" in path:
+        return {"id": 0, "inbox_id": 4, "labels": [], "status": "open"}
+    return {}
+
+
+def _chatwoot_http(method: str, url: str, **kwargs):
+    """One HTTP choke point. A simulator capture context never reaches the network."""
+    if _simulator_http_active():
+        _simulator_capture("chatwoot_http", method=method.upper(), url=str(url).split("?", 1)[0])
+        return _CapturedChatwootResponse(_captured_payload(url))
+    conversation = None
+    marker = "/conversations/"
+    if marker in str(url):
+        tail = str(url).split(marker, 1)[1]
+        digits = "".join(ch for ch in tail.split("/", 1)[0] if ch.isdigit())
+        conversation = int(digits) if digits else None
+    if conversation is not None and conversation >= 8_000_000:
+        raise RuntimeError("simulator conversation blocked from a real Chatwoot call")
+    sender = getattr(requests, method.lower())
+    return sender(url, **kwargs)
+
+
 def fetch_chatwoot_attachment(
     url: str,
     timeout: int = 30,
@@ -177,7 +233,7 @@ def fetch_chatwoot_attachment(
         parsed = urllib.parse.urlsplit(current)
         if token and internal.hostname and _same_chatwoot_endpoint(parsed, internal):
             request_headers["api_access_token"] = token
-        response = requests.get(
+        response = _chatwoot_http("get", 
             current,
             headers=request_headers or None,
             timeout=timeout,
@@ -302,7 +358,7 @@ def send_message(conversation_id: int, content: str):
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload)
+        response = _chatwoot_http("post", url, headers=headers, json=payload)
         response.raise_for_status()
         logger.info(f"Successfully sent message to Chatwoot conversation {conversation_id}")
         return response.json()
@@ -329,7 +385,7 @@ def send_private_note(conversation_id: int, content: str):
         "content_attributes": dict(IHC_BACKEND_SOURCE),
     }
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=10)
         response.raise_for_status()
         logger.info(f"Successfully posted private note to Chatwoot conversation {conversation_id}")
         return response.json()
@@ -361,7 +417,7 @@ def send_message_with_attachment(conversation_id: int, content: str, file_name: 
     }
     
     try:
-        response = requests.post(url, headers=headers, data=data, files=files)
+        response = _chatwoot_http("post", url, headers=headers, data=data, files=files)
         response.raise_for_status()
         logger.info(f"Successfully sent message with attachment to Chatwoot conversation {conversation_id} (private={is_private})")
         return response.json()
@@ -418,7 +474,7 @@ def send_whatsapp_image(inbox_id: int, to_phone: str, image_url: str, caption: s
         payload["image"]["caption"] = caption
         
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=10)
         response.raise_for_status()
         logger.info(f"Successfully sent native WhatsApp image to {clean_to_phone}")
         return response.json()
@@ -461,7 +517,7 @@ def send_whatsapp_document(inbox_id: int, to_phone: str, document_url: str = Non
         if caption:
             payload["document"]["caption"] = caption
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=15)
+            response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=15)
             response.raise_for_status()
             logger.info(f"Successfully sent native WhatsApp document to {clean_to_phone} via URL")
             return response.json()
@@ -509,7 +565,7 @@ def send_chatwoot_image_attachment(conversation_id: int, image_url: str, caption
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
         # Download image bytes with safe timeout
-        img_resp = requests.get(image_url, headers=headers, timeout=15)
+        img_resp = _chatwoot_http("get", image_url, headers=headers, timeout=15)
         img_resp.raise_for_status()
         
         raw_bytes = img_resp.content
@@ -551,7 +607,7 @@ def get_inbox_details(inbox_id: int):
         "api_access_token": CHATWOOT_API_TOKEN
     }
     try:
-        response = requests.get(url, headers=headers)
+        response = _chatwoot_http("get", url, headers=headers)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -603,7 +659,7 @@ def send_whatsapp_contact(inbox_id: int, to_phone: str, contact_name: str, conta
     payload.update(dest)
     
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=10)
         response.raise_for_status()
         logger.info(f"Successfully sent native WhatsApp contact card to {clean_to_phone}")
         return response.json()
@@ -747,7 +803,7 @@ def send_whatsapp_template(
     payload.update(dest)
     
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=15)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=15)
         response.raise_for_status()
         _LAST_WHATSAPP_ERROR = None
         logger.info(f"Successfully sent WhatsApp template '{template_name}' ({language_code}) to {clean_to_phone}")
@@ -766,7 +822,7 @@ def send_whatsapp_template(
             logger.info(f"Retrying template '{template_name}' with alternative language code '{alt_lang}'...")
             payload["template"]["language"]["code"] = alt_lang
             try:
-                retry_resp = requests.post(url, headers=headers, json=payload, timeout=15)
+                retry_resp = _chatwoot_http("post", url, headers=headers, json=payload, timeout=15)
                 retry_resp.raise_for_status()
                 _LAST_WHATSAPP_ERROR = None
                 logger.info(f"Successfully sent WhatsApp template '{template_name}' with fallback language '{alt_lang}' to {clean_to_phone}")
@@ -794,7 +850,7 @@ def send_whatsapp_template(
                 if comp.get("type") == "body":
                     comp["parameters"] = _build_body_params(consolidated_6)
             try:
-                retry6_resp = requests.post(url, headers=headers, json=payload, timeout=15)
+                retry6_resp = _chatwoot_http("post", url, headers=headers, json=payload, timeout=15)
                 retry6_resp.raise_for_status()
                 _LAST_WHATSAPP_ERROR = None
                 logger.info(f"Successfully sent WhatsApp template '{template_name}' with 6-param fallback to {clean_to_phone}")
@@ -816,7 +872,7 @@ def get_conversation_details(conversation_id: int) -> dict:
         "Content-Type": "application/json"
     }
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = _chatwoot_http("get", url, headers=headers, timeout=10)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -835,7 +891,7 @@ def get_conversation_messages(conversation_id: int) -> list:
     }
     
     try:
-        response = requests.get(url, headers=headers)
+        response = _chatwoot_http("get", url, headers=headers)
         response.raise_for_status()
         messages = response.json().get("payload", [])
         return messages
@@ -860,7 +916,7 @@ def apply_label(conversation_id: int, labels: list):
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload)
+        response = _chatwoot_http("post", url, headers=headers, json=payload)
         response.raise_for_status()
         logger.info(f"Successfully applied labels {labels} to conversation {conversation_id}")
     except requests.exceptions.RequestException as e:
@@ -891,7 +947,7 @@ def set_priority(conversation_id: int, priority: str):
         # But Chatwoot API might also have assignments or priority specific endpoint? Wait, I will use POST on priority endpoint if standard update doesn't work, but let's try the update endpoint. Wait, actually I will search Chatwoot API priority update if possible? No, it's just updating the conversation. Wait, wait, Chatwoot has a dedicated endpoint for priority but no, wait, actually I can just use POST /assignments or just ignore if it fails, I'll use the documented PUT /conversations/:id endpoint or we'll catch the error. No wait, the priority API is often `POST .../priority` in some versions, but standard is `PUT` on conversation. Wait, actually I'll just use the `POST` on `/labels` and if priority doesn't work I will leave it empty. No, let's use the known PUT endpoint.
         # Wait, the best way in Chatwoot v2/v3 is actually POST to `/api/v1/accounts/{account_id}/conversations/{conversation_id}/assignments` ? No, that's for assigning agents.
         # Let's try `PUT /api/v1/accounts/{account_id}/conversations/{conversation_id}` payload `priority`.
-        response = requests.put(url, headers=headers, json=payload)
+        response = _chatwoot_http("put", url, headers=headers, json=payload)
         response.raise_for_status()
         logger.info(f"Successfully set priority {priority} for conversation {conversation_id}")
     except requests.exceptions.RequestException as e:
@@ -914,7 +970,7 @@ def update_conversation_status(conversation_id: int, status: str = "open"):
     }
     payload = {"status": status}
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=10)
         response.raise_for_status()
         logger.info(f"Successfully toggled status={status} for conversation {conversation_id}")
         return response.json()
@@ -944,7 +1000,7 @@ def toggle_typing_status(conversation_id: int, status: str):
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=5)
+        response = _chatwoot_http("post", url, headers=headers, json=payload, timeout=5)
         response.raise_for_status()
         logger.info(f"Successfully toggled typing status {status} for conversation {conversation_id}")
     except Exception as e:
@@ -960,7 +1016,7 @@ def _put_contact_phone(contact_id: int, e164: str) -> None:
         "Content-Type": "application/json",
     }
     try:
-        requests.put(url, headers=headers, json={"phone_number": e164}, timeout=10)
+        _chatwoot_http("put", url, headers=headers, json={"phone_number": e164}, timeout=10)
     except requests.exceptions.RequestException as exc:
         logger.warning("Could not fill blank Chatwoot phone for contact %s: %s", contact_id, exc)
 
@@ -981,7 +1037,7 @@ def get_or_create_contact(phone_number: str, name: str = "Unknown") -> int:
         "Content-Type": "application/json"
     }
     try:
-        search_response = requests.get(search_url, headers=headers, params={"q": query})
+        search_response = _chatwoot_http("get", search_url, headers=headers, params={"q": query})
         search_response.raise_for_status()
         results = search_response.json().get("payload", [])
         if results:
@@ -1000,7 +1056,7 @@ def get_or_create_contact(phone_number: str, name: str = "Unknown") -> int:
         "name": name
     }
     try:
-        create_response = requests.post(create_url, headers=headers, json=payload)
+        create_response = _chatwoot_http("post", create_url, headers=headers, json=payload)
         create_response.raise_for_status()
         return create_response.json().get("payload", {}).get("contact", {}).get("id")
     except requests.exceptions.RequestException as e:
@@ -1023,7 +1079,7 @@ def create_conversation(contact_id: int, inbox_id: int) -> int:
         "status": "open"
     }
     try:
-        response = requests.post(url, headers=headers, json=payload)
+        response = _chatwoot_http("post", url, headers=headers, json=payload)
         response.raise_for_status()
         return response.json().get("id")
     except requests.exceptions.RequestException as e:
@@ -1040,7 +1096,7 @@ def get_contact_conversations(contact_id: int) -> list:
         "Content-Type": "application/json"
     }
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = _chatwoot_http("get", url, headers=headers, timeout=10)
         response.raise_for_status()
         data = response.json()
         return data.get("payload", [])
@@ -1079,7 +1135,7 @@ def unassign_agent(conversation_id: int) -> bool:
         "Content-Type": "application/json",
     }
     try:
-        response = requests.post(url, headers=headers, json={"assignee_id": None}, timeout=10)
+        response = _chatwoot_http("post", url, headers=headers, json={"assignee_id": None}, timeout=10)
         response.raise_for_status()
         logger.info("Unassigned conversation %s", conversation_id)
         return True
@@ -1105,7 +1161,7 @@ def assign_agent(conversation_id: int, agent_id: int):
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload)
+        response = _chatwoot_http("post", url, headers=headers, json=payload)
         response.raise_for_status()
         logger.info(f"Successfully assigned agent {agent_id} to conversation {conversation_id}")
         return True
@@ -1128,7 +1184,7 @@ def assign_team(conversation_id: int, team_id: int) -> bool:
         "Content-Type": "application/json",
     }
     try:
-        response = requests.post(
+        response = _chatwoot_http("post", 
             url,
             headers=headers,
             json={"team_id": int(team_id)},
@@ -1156,7 +1212,7 @@ def get_chatwoot_agent_by_email(email: str):
     }
 
     try:
-        response = requests.get(url, headers=headers)
+        response = _chatwoot_http("get", url, headers=headers)
         response.raise_for_status()
         agents = response.json()
         for agent in agents:
@@ -1187,7 +1243,7 @@ def get_all_contacts(page: int = 1) -> list:
         "Content-Type": "application/json"
     }
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = _chatwoot_http("get", url, headers=headers, timeout=10)
         response.raise_for_status()
         data = response.json()
         return data.get("payload", [])

@@ -1472,6 +1472,7 @@ class ConversationQueueProcessor:
             if not was_already_handed_over:
                 session["turn_intent"] = turn_intent
 
+            session.pop("low_signal_turn", None)
             low_signal = is_low_signal_turn(final_prompt_text, combined_images)
             prior_agent = session.get("current_agent")
             prior_category = (session.get("collected_data") or {}).get("customer_category")
@@ -1507,7 +1508,11 @@ class ConversationQueueProcessor:
                     or session.get("current_agent")
                     or "buyer"
                 ).lower()
-                lead_temp = str(session.get("locked_lead_temp") or "Hot")
+                lead_temp = str(
+                    session.get("locked_lead_temp")
+                    or session.get("lead_temp")
+                    or ("Warm" if session.get("photo_no_match") or session.get("photo_handover_in_place") else "Hot")
+                )
                 response_text = agent_result.get(
                     "response", "Thank you for contacting Home IHC! Our specialist will assist you shortly."
                 )
@@ -2073,6 +2078,10 @@ class ConversationQueueProcessor:
                         meta["handover_completed"] = True
                         meta["locked_intent"] = intent
                         meta["lead_temp"] = lead_temp or "hot"
+                    if photo_no_match:
+                        meta["handover_completed"] = True
+                        meta["locked_intent"] = meta.get("locked_intent") or intent
+                        meta["lead_temp"] = meta.get("lead_temp") or lead_temp or "warm"
                     if photo_no_match or keep_photo_handover_labels:
                         meta["photo_agent_alerted_at"] = (
                             meta.get("photo_agent_alerted_at")
@@ -2422,6 +2431,10 @@ class ConversationQueueProcessor:
             )
             session["photo_agent_alerted"] = True
             session["customer_told_unit_check"] = True
+            session["handover_completed"] = True
+            session["locked_intent"] = session.get("locked_intent") or intent
+            session["locked_lead_temp"] = session.get("locked_lead_temp") or lead_temp or "Warm"
+            session["post_handover_concierge"] = True
             try:
                 SessionManager.save_session(phone_number, session)
             except Exception:

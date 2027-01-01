@@ -314,7 +314,7 @@ class TenantHandoverTimingTests(unittest.TestCase):
 
     def test_handover_fires_once_when_step_4_is_complete(self):
         replies, handovers, result = self._walk("I want to rent a house in Bentong.")
-        self.assertIn("own use", replies[-2].lower())
+        self.assertTrue(any("own use" in reply.lower() for reply in replies))
         self.assertEqual(handovers.count(True), 1)
         self.assertTrue(handovers[-1])
         self.assertEqual(result.get("handover_reason"), "qualified")

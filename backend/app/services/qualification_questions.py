@@ -526,23 +526,21 @@ def next_qualification_question(
             _absorb_tenant_fields(collected, answer)
         if role_now == "landlord":
             _remember_landlord_answer(collected, answer)
-            # A landlord answer that does not fill the asked field is asked again.
-            # Expected rent stays open until a monthly amount is stored.
-            if last_key == "owner_role" and not _filled(collected, "ownership_status"):
-                # Asked once. A non-owner answer moves on. Revisit only once later.
-                asks = int(collected.get("owner_role_asks") or 0) + 1
-                collected["owner_role_asks"] = asks
-                if asks < 2:
-                    collected["owner_role_deferred"] = True
-                else:
-                    collected["ownership_status"] = "unspecified"
-                    collected.pop("owner_role_deferred", None)
-            elif last_key == "asking_price" and not (
-                _filled(collected, "expected_rent", "expected_rental") or collected.get("expected_rent_grounded")
-            ):
-                pass
+        asked = next((step for step in _steps_for(role, collected) if step["key"] == last_key), None)
+        if last_key and asked and not asked["met"](collected):
+            # Same field is not asked again on the next turn. Revisit once later.
+            asks = collected.setdefault("qualification_asks", {})
+            asks[last_key] = int(asks.get(last_key) or 0) + 1
+            if asks[last_key] < 2:
+                deferred = collected.setdefault("qualification_deferred", [])
+                if last_key not in deferred:
+                    deferred.append(last_key)
+                collected["qualification_deferred_now"] = True
             else:
                 _note_unanswered(collected, last_key)
+                deferred = collected.get("qualification_deferred") or []
+                if last_key in deferred:
+                    deferred.remove(last_key)
         else:
             _note_unanswered(collected, last_key)
     skipped = set(collected.get("qualification_skipped") or [])
@@ -551,16 +549,18 @@ def next_qualification_question(
             continue
         if step["met"](collected):
             continue
-        if step["key"] == "owner_role" and collected.get("owner_role_deferred"):
+        deferred = collected.get("qualification_deferred") or []
+        if step["key"] in deferred:
             later = [
                 other for other in _steps_for(role, collected)
-                if other["key"] != "owner_role"
+                if other["key"] != step["key"]
                 and other["key"] not in skipped
+                and other["key"] not in deferred
                 and not other["met"](collected)
             ]
             if later:
                 continue
-            collected.pop("owner_role_deferred", None)
+            deferred.remove(step["key"])
         from app.services.canned_lines import line
 
         role_key = (role or "buyer").strip().lower()
@@ -636,4 +636,6 @@ def qualification_turn(
         return None
     session["qualification_last_key"] = key
     session["qualification_active"] = True
+    if collected.pop("qualification_deferred_now", None) and question:
+        return f"Thanks, noted. {question}"
     return question

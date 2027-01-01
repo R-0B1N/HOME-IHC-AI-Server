@@ -1123,14 +1123,12 @@ class PhotoStatusWordingAndGreetingTests(unittest.TestCase):
             for item in patches:
                 item.stop()
         reply = result["response"]
-        self.assertEqual(reply, "Hello! How can I help you today?")
+        self.assertEqual(reply, "The assigned agent will contact you as soon as possible.")
         self.assertNotIn("already with the team", reply.lower())
         self.assertNotIn("already looking", reply.lower())
+        self.assertNotIn("?", reply)
         self.assertFalse(result.get("handover"))
-        self.assertTrue(result.get("photo_followup"))
-        self.assertTrue(result.get("low_signal_turn"))
         self.assertTrue(is_low_signal_turn("HI"))
-        self.assertEqual(generate.call_count, 1)
         self.assertEqual(result["updated_session"].get("current_agent"), "RENTER")
 
     def test_new_question_during_open_handover_is_answered_normally(self):
@@ -1162,11 +1160,11 @@ class PhotoStatusWordingAndGreetingTests(unittest.TestCase):
             for item in patches:
                 item.stop()
         reply = result["response"]
-        self.assertIn("agricultural land", reply)
+        self.assertEqual(reply, "The assigned agent will contact you as soon as possible.")
+        self.assertNotIn("?", reply)
         self.assertNotIn("already looking", reply.lower())
         self.assertNotIn("already with the team", reply.lower())
         self.assertFalse(result.get("handover"))
-        self.assertTrue(result.get("photo_followup"))
 
     def test_resend_uses_the_repeat_line_not_the_first_photo_line(self):
         generate = MagicMock(return_value={
@@ -1251,7 +1249,7 @@ class PhotoStatusWordingAndGreetingTests(unittest.TestCase):
                     customer=customer,
                 )
             )
-        self.assertIn("How can I help", response)
+        self.assertEqual(response, "The assigned agent will contact you as soon as possible.")
         self.assertNotIn("already with the team", response.lower())
         self.assertNotIn("already looking", response.lower())
         self.assertFalse(handover)

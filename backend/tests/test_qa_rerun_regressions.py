@@ -402,7 +402,7 @@ class QaRerunRegressionTests(unittest.TestCase):
             intent="general",
         )
         self.assertNotEqual(report["turns"][2]["lead_fields"].get("location"), "sure")
-        self.assertIn("photo", (report["turns"][2].get("reply") or "").lower())
+        self.assertIn("ready when you are", (report["turns"][2].get("reply") or "").lower())
 
     def test_live_s06_does_not_invent_kuantan_or_a_budget(self):
         text = (
@@ -519,9 +519,19 @@ class QaRerunRegressionTests(unittest.TestCase):
             intent=intent,
             reply="Would you like to discuss the current market rental rates or potential sale trends?",
         )
-        rent_ask = (report["turns"][3].get("reply") or "").lower()
-        self.assertIn("rent", rent_ask)
-        self.assertNotIn("sale trends", rent_ask)
+        rent_asks = [
+            turn.get("reply") or ""
+            for turn in report["turns"]
+            if "rent do you expect" in (turn.get("reply") or "").lower()
+        ]
+        self.assertLessEqual(len(rent_asks), 2)
+        rent_indexes = [
+            index for index, turn in enumerate(report["turns"])
+            if "rent do you expect" in (turn.get("reply") or "").lower()
+        ]
+        for left, right in zip(rent_indexes, rent_indexes[1:]):
+            self.assertGreater(right - left, 1)
+        self.assertNotIn("sale trends", (report["turns"][3].get("reply") or "").lower())
         last = report["turns"][4]
         self.assertTrue(last["handover"]["fired"])
         self.assertEqual(last.get("reply"), "The assigned agent will contact you as soon as possible.")
@@ -763,6 +773,86 @@ class QaRerunRegressionTests(unittest.TestCase):
         self.assertTrue(alerts)
         self.assertTrue(all(str(item.get("recipient") or "").startswith("…") or "*" in str(item.get("recipient") or "") for item in alerts))
         self.assertNotIn("0000000111", str(turns[1]))
+
+    def test_live_s09_chinese_handover_sets_the_buyer_label(self):
+        report = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+            {"text": "预算大约五十万令吉"},
+        ], intent="buyer_search")
+        turn = report["turns"][2]
+        self.assertTrue(turn["handover"]["fired"])
+        self.assertIn("buyer", turn["labels"])
+
+    def test_live_s08_photo_followup_does_not_repeat_or_qualify_after_handover(self):
+        report = self._run_live([
+            {"text": "Hi, I'm a buyer"},
+            {"text": "Can I send you a photo?"},
+            {"text": "sure"},
+            {"text": "", "images": 1, "vision_text": "FOR SALE wooden board"},
+            {"text": "Hi"},
+        ], intent="buyer_search")
+        turns = report["turns"]
+        self.assertIn("please send the photo", (turns[1].get("reply") or "").lower())
+        self.assertNotEqual((turns[2].get("reply") or "").strip(), (turns[1].get("reply") or "").strip())
+        self.assertNotIn("please send the photo", (turns[2].get("reply") or "").lower())
+        follow = turns[4].get("reply") or ""
+        self.assertNotIn("?", follow)
+        self.assertNotIn("location", follow.lower())
+        self.assertTrue(
+            "assigned agent will contact you" in follow.lower()
+            or "office" in follow.lower()
+        )
+
+    def test_live_s04_rent_question_is_not_repeated_on_the_next_turn(self):
+        report = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+            {"text": "1,600 sq ft ground floor, asking RM2,500 a month, available from February"},
+        ], intent="seller_intake")
+        replies = [(turn.get("reply") or "").lower() for turn in report["turns"]]
+        rent_turns = [index for index, reply in enumerate(replies) if "rent do you expect" in reply]
+        self.assertLessEqual(len(rent_turns), 2)
+        for left, right in zip(rent_turns, rent_turns[1:]):
+            self.assertGreater(right - left, 1)
+        self.assertTrue(report["turns"][4]["handover"]["fired"])
+
+    def test_simulator_makes_no_real_chatwoot_calls(self):
+        def _blocked(*_args, **_kwargs):
+            raise AssertionError("real HTTP call during simulator run")
+
+        scenarios = [
+            [{"text": "Hi, I want to buy land in Bentong"}, {"text": "Budget RM500,000"}],
+            [
+                {"text": "Hi, I'm a buyer"},
+                {"text": "Can I send you a photo?"},
+                {"text": "sure"},
+            ],
+            [
+                {"text": "你好"},
+                {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+                {"text": "预算大约五十万令吉"},
+            ],
+            [
+                {"text": "Hi, looking for a house to rent in Bentong"},
+                {"role": "meta_error_131026", "text": ""},
+            ],
+        ]
+        with __import__("unittest.mock").mock.patch("requests.request", side_effect=_blocked), \
+             __import__("unittest.mock").mock.patch("requests.get", side_effect=_blocked), \
+             __import__("unittest.mock").mock.patch("requests.post", side_effect=_blocked), \
+             __import__("unittest.mock").mock.patch("requests.put", side_effect=_blocked):
+            for turns in scenarios:
+                report = self._run_live(turns, intent="buyer_search")
+                captured = []
+                for turn in report["turns"]:
+                    captured.extend(turn.get("events") or [])
+                    if turn.get("reply"):
+                        captured.append("reply")
+                    captured.extend(turn.get("labels") or [])
+                self.assertTrue(captured)
 
 
 if __name__ == "__main__":
