@@ -244,7 +244,18 @@ def _tenant_steps(collected: Optional[dict] = None) -> List[dict]:
             _q("full_name", "May I have the tenant's full name?", "Boleh saya dapatkan nama penuh penyewa?", "请问承租人的全名是？", "name"),
             _q("nationality", "What is the tenant's nationality?", "Apakah kewarganegaraan penyewa?", "请问承租人的国籍是？"),
             _q("occupation", "What is the tenant's occupation or job title?", "Apakah pekerjaan atau jawatan penyewa?", "请问承租人的职业或职位是？"),
-            _q("employer", "What is the tenant's company name, if any?", "Apakah nama syarikat penyewa, jika ada?", "如有，请问承租人的公司名称是？"),
+        ])
+        answers = collected.get("tenant_answers") if isinstance(collected.get("tenant_answers"), dict) else {}
+        personal = str(
+            collected.get("tenancy_entity")
+            or collected.get("renting_for")
+            or answers.get("tenancy_entity")
+            or answers.get("renting_for")
+            or ""
+        ).lower()
+        if "personal" not in personal and "sendiri" not in personal and "自己" not in personal:
+            steps.append(_q("employer", "What is the tenant's company name, if any?", "Apakah nama syarikat penyewa, jika ada?", "如有，请问承租人的公司名称是？"))
+        steps.extend([
             _q("move_in", "What is the intended move-in date?", "Bilakah tarikh masuk yang dimaksudkan?", "您预计什么时候入住？", "move_in_date"),
             _q("duration", "How long do you intend to rent?", "Berapa lama anda berniat untuk menyewa?", "您打算租多久？"),
             _q("pax", "How many people will stay there?", "Berapa orang yang akan tinggal di situ?", "将有几位与您一起入住？"),
@@ -432,6 +443,23 @@ def _remember_landlord_answer(collected: dict, text: str) -> None:
         collected["expected_rent"] = rent
         collected["expected_rent_grounded"] = True
         collected["expected_rental"] = rent
+    from app.services.role_contract import stated_towns, stated_type
+
+    towns = stated_towns(raw)
+    if towns and not _filled(collected, "location"):
+        collected["location"] = " and ".join(towns)
+    kind = stated_type(raw)
+    if kind and not _filled(collected, "property_type"):
+        collected["property_type"] = kind
+    if (
+        not _filled(collected, "name")
+        and 1 <= len(raw.split()) <= 4
+        and not any(ch.isdigit() for ch in raw)
+        and "owner" not in low
+        and "commercial" not in low
+        and "rent" not in low
+    ):
+        collected["name"] = raw[:80]
 
 
 def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str) -> None:
@@ -445,7 +473,10 @@ def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str)
         return
     if last_key == "property_type" and not _filled(collected, "property_type"):
         collected["property_type"] = raw[:200]
-    if last_key == "location" and not _filled(collected, "location"):
+    low = raw.lower()
+    if last_key == "employer" and not any(word in low for word in ("company", "employer", "work", "syarikat", "公司")):
+        answers.pop("employer", None)
+    elif last_key == "location" and not _filled(collected, "location"):
         collected["location"] = raw[:200]
     if last_key == "monthly_budget" and not _filled(collected, "rent_budget", "budget"):
         collected["rent_budget"] = raw[:80]
@@ -498,7 +529,14 @@ def next_qualification_question(
             # A landlord answer that does not fill the asked field is asked again.
             # Expected rent stays open until a monthly amount is stored.
             if last_key == "owner_role" and not _filled(collected, "ownership_status"):
-                pass
+                # Asked once. A non-owner answer moves on. Revisit only once later.
+                asks = int(collected.get("owner_role_asks") or 0) + 1
+                collected["owner_role_asks"] = asks
+                if asks < 2:
+                    collected["owner_role_deferred"] = True
+                else:
+                    collected["ownership_status"] = "unspecified"
+                    collected.pop("owner_role_deferred", None)
             elif last_key == "asking_price" and not (
                 _filled(collected, "expected_rent", "expected_rental") or collected.get("expected_rent_grounded")
             ):
@@ -513,6 +551,16 @@ def next_qualification_question(
             continue
         if step["met"](collected):
             continue
+        if step["key"] == "owner_role" and collected.get("owner_role_deferred"):
+            later = [
+                other for other in _steps_for(role, collected)
+                if other["key"] != "owner_role"
+                and other["key"] not in skipped
+                and not other["met"](collected)
+            ]
+            if later:
+                continue
+            collected.pop("owner_role_deferred", None)
         from app.services.canned_lines import line
 
         role_key = (role or "buyer").strip().lower()

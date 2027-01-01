@@ -859,8 +859,12 @@ class TestConversationProcessorAndReportingAttribution(unittest.TestCase):
         self.assertTrue(res_thanks.get("post_handover_concierge"))
         self.assertEqual(res_thanks["updated_session"]["current_agent"], "SELLER")
         self.assertEqual(res_thanks["updated_session"]["state"], "HANDED_OVER")
-        self.assertIn("Thank you for contacting Home IHC", res_thanks.get("response", ""))
-        self.assertIn("Ah Tat (+60129663589)", res_thanks.get("response", ""))
+        self.assertEqual(
+            res_thanks.get("response"),
+            "The assigned agent will contact you as soon as possible.",
+        )
+        self.assertNotIn("Ah Tat", res_thanks.get("response", ""))
+        self.assertNotIn("Thank you for contacting Home IHC", res_thanks.get("response", ""))
         mock_llm_gen.assert_not_called()
 
         # 2. Customer asks a follow-up question after handover

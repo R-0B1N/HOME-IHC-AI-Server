@@ -90,6 +90,165 @@ from app.services.system_prompts import is_handover_promised, strip_vision_artif
 
 logger = logging.getLogger(__name__)
 
+_STAFF_CACHE_TTL_SECONDS = 300
+_STAFF_CACHE = {"loaded_at": 0.0, "names": [], "phones": []}
+_COMMON_NAME_WORDS = {
+    "test", "admin", "agent", "staff", "user", "owner", "name", "team",
+    "home", "lead", "sale", "rent", "info", "help",
+}
+_PHONE_SPAN = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
+
+
+def _published_persona() -> tuple:
+    """Irene's public name and phones stay allowed in customer replies."""
+    try:
+        from app.services.system_prompts import AGENT_NAME, IRENE_DISPLAY_PHONE, IRENE_MAIN_PHONE
+
+        return (
+            {AGENT_NAME.lower(), "irene", "era realtor"},
+            {_phone_digits(IRENE_MAIN_PHONE), _phone_digits(IRENE_DISPLAY_PHONE)},
+        )
+    except Exception:
+        return ({"irene leong", "irene", "era realtor"}, set())
+
+
+def _phone_digits(value: str) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def _phone_keys(value: str) -> set:
+    digits = _phone_digits(value)
+    if len(digits) < 8:
+        return set()
+    keys = {digits}
+    if digits.startswith("60") and len(digits) >= 10:
+        keys.add("0" + digits[2:])
+        keys.add(digits[2:])
+    elif digits.startswith("0") and len(digits) >= 9:
+        keys.add("60" + digits[1:])
+        keys.add(digits[1:])
+    return keys
+
+
+def _phones_match(left: str, right: str) -> bool:
+    return bool(_phone_keys(left) & _phone_keys(right))
+
+
+def _name_is_strippable(name: str) -> bool:
+    cleaned = " ".join(str(name or "").split())
+    if not cleaned:
+        return False
+    published_names, _phones = _published_persona()
+    if cleaned.lower() in published_names:
+        return False
+    parts = cleaned.split()
+    if len(parts) >= 2:
+        return True
+    token = parts[0]
+    if len(token) < 4 or token.lower() in _COMMON_NAME_WORDS:
+        return False
+    return True
+
+
+def _name_pattern(name: str):
+    escaped = re.escape(" ".join(name.split()))
+    if re.search(r"[\u3400-\u9fff]", name):
+        return re.compile(escaped)
+    return re.compile(rf"(?<!\w){escaped}(?!\w)", re.IGNORECASE)
+
+
+def _cached_staff_directory() -> tuple:
+    """Staff names and phones, refreshed at most every 5 minutes. DB failure yields nothing."""
+    now = time.time()
+    if _STAFF_CACHE["loaded_at"] and now - _STAFF_CACHE["loaded_at"] < _STAFF_CACHE_TTL_SECONDS:
+        return list(_STAFF_CACHE["names"]), list(_STAFF_CACHE["phones"])
+    names = []
+    phones = []
+    _published_names, published_phones = _published_persona()
+    try:
+        db = SessionLocal()
+        try:
+            for user in db.query(User).all():
+                name = str(getattr(user, "full_name", None) or "").strip()
+                phone = str(getattr(user, "phone_number", None) or "").strip()
+                if name and _name_is_strippable(name):
+                    names.append(name)
+                if phone and not any(_phones_match(phone, published) for published in published_phones):
+                    phones.append(phone)
+        finally:
+            db.close()
+    except Exception:
+        _STAFF_CACHE["loaded_at"] = now
+        _STAFF_CACHE["names"] = []
+        _STAFF_CACHE["phones"] = []
+        return [], []
+    _STAFF_CACHE["loaded_at"] = now
+    _STAFF_CACHE["names"] = names
+    _STAFF_CACHE["phones"] = phones
+    return list(names), list(phones)
+
+
+def _staff_identifiers(session: Optional[dict]) -> tuple:
+    """Session assignee plus the cached staff directory. Irene's persona is excluded."""
+    session = session if isinstance(session, dict) else {}
+    names = []
+    phones = []
+    assigned_name = str(session.get("assigned_agent_name") or "").strip()
+    assigned_phone = str(session.get("assigned_agent_phone") or "").strip()
+    if assigned_name and _name_is_strippable(assigned_name):
+        names.append(assigned_name)
+    _published_names, published_phones = _published_persona()
+    if assigned_phone and not any(_phones_match(assigned_phone, published) for published in published_phones):
+        phones.append(assigned_phone)
+    cached_names, cached_phones = _cached_staff_directory()
+    for name in cached_names:
+        if name not in names:
+            names.append(name)
+    for phone in cached_phones:
+        if phone not in phones:
+            phones.append(phone)
+    return names, phones
+
+
+def _sentence_has_staff(sentence: str, names: List[str], phones: List[str]) -> bool:
+    for name in names:
+        if _name_pattern(name).search(sentence):
+            return True
+    for match in _PHONE_SPAN.finditer(sentence):
+        span = match.group(0)
+        if any(_phones_match(span, phone) for phone in phones):
+            return True
+    return False
+
+
+def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
+    """Drop a sentence that names an assignee or other staff member, or gives their phone."""
+    cleaned = str(text or "")
+    if not cleaned:
+        return cleaned
+    names, phones = _staff_identifiers(session)
+    if not names and not phones:
+        return cleaned
+    parts = re.split(r"(?<=[.!?。！？\n])", cleaned)
+    kept = []
+    changed = False
+    for part in parts:
+        if part and _sentence_has_staff(part, names, phones):
+            changed = True
+            continue
+        kept.append(part)
+    if not changed:
+        return cleaned
+    logger.warning("customer reply sanitizer removed a staff name or phone")
+    result = "".join(kept)
+    result = re.sub(r"[ \t]{2,}", " ", result)
+    result = re.sub(r"\n{3,}", "\n\n", result).strip()
+    if not result:
+        from app.services.agent_logic import signed_customer_line
+
+        result = signed_customer_line((session or {}).get("language") or "en")
+    return result
+
 PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
 
@@ -1834,6 +1993,11 @@ class ConversationQueueProcessor:
         # 2. Main response text
         logger.info(f"Sending response to conversation {conversation_id}")
         try:
+            try:
+                live_session = SessionManager.get_session(phone_number) or {}
+            except Exception:
+                live_session = {}
+            response_text = sanitize_customer_reply(response_text, live_session)
             send_message(conversation_id, response_text)
             self._reply_claimed = True
         except Exception as me:
@@ -2316,7 +2480,9 @@ class ConversationQueueProcessor:
             or agent_result.get("handover_reason") == "photo_no_match"
         )
         if (handover_initiated or bool(agent_result.get("handover"))) and not photo_handover_turn:
-            response_text = "The assigned agent will contact you as soon as possible."
+            from app.services.agent_logic import signed_customer_line
+
+            response_text = signed_customer_line(session.get("language") or "en")
 
         from app.services.photo_quality import apply_style_contract, guard_unbacked_photo_promise
 
@@ -2344,7 +2510,9 @@ class ConversationQueueProcessor:
         from app.services.system_prompts import is_explicit_handover_request
 
         if handover_result and is_explicit_handover_request(turn_text or ""):
-            response_text = "The assigned agent will contact you as soon as possible."
+            from app.services.agent_logic import signed_customer_line
+
+            response_text = signed_customer_line(session.get("language") or "en")
 
         # 10. Dispatch media, response text, and viewing forms.
         # Recheck the human pause here so a staff reply during the debounce
