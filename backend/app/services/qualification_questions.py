@@ -6,6 +6,7 @@ already stored on the session is skipped. A question that was asked and not
 answered is not asked again.
 """
 
+import re
 from typing import Callable, Dict, List, Optional
 
 _EMPTY = {"", "none", "null", "n/a", "not specified", "unknown"}
@@ -389,18 +390,26 @@ def _absorb_tenant_fields(collected: dict, text: str) -> None:
     if "company name" in low or "under a company" in low:
         _mark("tenancy_entity")
     if "malaysian" in low or "nationality" in low:
-        _mark("nationality")
-    if any(word in low for word in ("engineer", "occupation", "job title")):
+        answers["nationality"] = "Malaysian" if "malaysian" in low else raw[:80]
+    if "engineer" in low:
+        answers["occupation"] = "engineer"
+    elif any(word in low for word in ("occupation", "job title")):
         _mark("occupation")
+    name_match = re.search(r"name is\s+([^,]+)", raw, re.IGNORECASE)
+    if name_match:
+        answers["full_name"] = name_match.group(1).strip()[:80]
     if "rm" in low and any(ch.isdigit() for ch in low):
         _mark("monthly_budget")
         if not _filled(collected, "rent_budget", "budget"):
             collected["rent_budget"] = raw[:80]
     if "january" in low or "move in" in low or "moving in" in low:
-        _mark("move_in")
-    if "year" in low or "month" in low and "rm" not in low:
-        _mark("duration")
-    if "pax" in low or "people" in low:
+        answers["move_in"] = "January" if "january" in low else raw[:80]
+    if "1 year" in low or "year" in low:
+        answers["duration"] = "1 year" if "1 year" in low else raw[:40]
+    pax_match = re.search(r"(\d+)\s*pax", low)
+    if pax_match:
+        answers["pax"] = pax_match.group(1)
+    elif "pax" in low or "people" in low:
         _mark("pax")
     if "furnished" in low:
         _mark("furnishing")
@@ -418,6 +427,9 @@ def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str)
         return
     answers = collected.setdefault("tenant_answers", {})
     answers[last_key] = raw[:200]
+    if raw.lower() in {"sure", "ok", "okay", "yes", "ya", "yup", "no", "thanks", "thank you"}:
+        answers.pop(last_key, None)
+        return
     if last_key == "property_type" and not _filled(collected, "property_type"):
         collected["property_type"] = raw[:200]
     if last_key == "location" and not _filled(collected, "location"):
@@ -531,13 +543,16 @@ def qualification_turn(
     if role not in {"buyer", "seller", "owner", "landlord", "agent", "broker", "tenant"}:
         return None
     last_key = session.get("qualification_last_key")
+    filler = " ".join(str(turn_text or "").split()).lower() in {
+        "sure", "ok", "okay", "yes", "ya", "yup", "no", "thanks", "thank you",
+    }
     key, question = next_qualification_question(
         role,
         collected,
         language,
         last_key=last_key,
-        advance=bool(session.get("qualification_active")),
-        answer=turn_text or "",
+        advance=bool(session.get("qualification_active")) and not filler,
+        answer="" if filler else (turn_text or ""),
     )
     if not question:
         session["qualification_active"] = False

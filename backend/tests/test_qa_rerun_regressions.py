@@ -266,6 +266,174 @@ class QaRerunRegressionTests(unittest.TestCase):
         source = open(conversation_processor.__file__, encoding="utf-8").read()
         self.assertIn('startswith("mecard.my/")', source)
 
+    def _run_live(self, turns, *, intent="general", reply="Thanks, I have noted those details.", listing=None, extracted=None):
+        from contextlib import contextmanager
+        from unittest.mock import MagicMock, patch
+
+        from app.services.conversation_simulator import MemoryRedis, run_scenario
+
+        sessions = {}
+
+        def get_session(phone):
+            return sessions.setdefault(phone, {"collected_data": {}, "state": "INIT"})
+
+        def save_session(phone, data):
+            sessions[phone] = data
+
+        @contextmanager
+        def lock_session(phone, timeout=10):
+            yield
+
+        db = MagicMock()
+        db.query.return_value.filter.return_value.limit.return_value.all.return_value = []
+        db.query.return_value.filter.return_value.first.return_value = None
+        db.query.return_value.all.return_value = []
+        customer = MagicMock()
+        customer.metadata_json = {}
+        customer.id = "+60000000999"
+        env = {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "1", "STAGING_INBOX_ID": "4"}
+        intent_fn = intent if callable(intent) else (lambda **_kwargs: intent)
+        with patch.dict(os.environ, env, clear=False), \
+             patch("app.services.conversation_simulator._session_factory", return_value=db), \
+             patch("app.services.session_manager.SessionManager.get_session", side_effect=get_session), \
+             patch("app.services.session_manager.SessionManager.save_session", side_effect=save_session), \
+             patch("app.services.session_manager.SessionManager.lock_session", side_effect=lock_session), \
+             patch("app.services.conversation_processor.SessionManager.get_session", side_effect=get_session), \
+             patch("app.services.conversation_processor.SessionManager.save_session", side_effect=save_session), \
+             patch("app.services.conversation_processor.SessionManager.lock_session", side_effect=lock_session), \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"), \
+             patch("app.services.agent_logic.find_matching_property", return_value=listing), \
+             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.agent_logic.generate_conversational_response", return_value={
+                 "response": reply,
+                 "intent": "general",
+                 "extracted_data": extracted or {},
+             }), \
+             patch("app.services.conversation_processor.classify_turn_intent", side_effect=intent_fn), \
+             patch("app.services.conversation_processor.extract_property_search_criteria", return_value={}), \
+             patch("app.services.conversation_processor.search_properties", return_value=[]), \
+             patch("app.services.conversation_processor.get_or_create_customer", return_value=customer), \
+             patch("app.services.lead_handover.get_active_agents_and_employees", return_value=[]):
+            os.environ.pop("CHATWOOT_WEBHOOK_SECRET", None)
+            return run_scenario({"name": "live", "turns": turns}, redis_client=MemoryRedis())
+
+    def test_live_s04_landlord_survives_a_seller_intake_label(self):
+        def intent(prompt="", **_kwargs):
+            text = (prompt or "").lower()
+            if "rent out" in text:
+                return "seller_intake"
+            if "commercial" in text or "asking rm" in text:
+                return "seller_intake"
+            return "general"
+
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, I have a shoplot in Bentong I want to rent out"},
+                {"role": "customer", "text": "Commercial, Bentong town"},
+                {"role": "customer", "text": "QA Landlord"},
+                {"role": "customer", "text": "Yes I am the registered owner"},
+                {"role": "customer", "text": "1,600 sq ft ground floor, asking RM2,500 a month, available from February"},
+            ],
+            intent=intent,
+        )
+        self.assertEqual(report["turns"][1]["lead_fields"]["category"], "landlord")
+        self.assertIn("landlord", report["turns"][1]["labels"])
+        self.assertNotIn("buyer", report["turns"][1]["labels"])
+        last = report["turns"][4]
+        self.assertEqual(last["lead_fields"]["expected_rent"], "RM2,500")
+        self.assertTrue(last["handover"]["fired"])
+        self.assertNotIn("marketing", (last.get("reply") or "").lower())
+
+    def test_live_s03_does_not_offer_a_wrong_town_viewing(self):
+        listing = {
+            "id": 7,
+            "title": "Double storey end lot house at Taman Sagumpas, Temerloh",
+            "city": "Temerloh",
+            "price": 385000,
+            "property_category": ["Residential"],
+            "image_urls": [],
+        }
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, looking for a house to rent in Bentong"},
+                {"role": "customer", "text": "Residential, for my family"},
+                {"role": "customer", "text": "For myself, personal name"},
+                {"role": "customer", "text": "Name is QA Tenant, Malaysian, engineer"},
+                {"role": "customer", "text": "Move in January, 1 year, 4 pax"},
+                {"role": "customer", "text": "Budget RM1,500 per month"},
+                {"role": "customer", "text": "Double storey house, partially furnished, for own use, moving in January"},
+            ],
+            intent="buyer_search",
+            reply="The double storey end lot house at Taman Sagumpas, Temerloh. Would you like to schedule a viewing for this property?",
+            listing=listing,
+        )
+        last = report["turns"][6]
+        self.assertNotIn("schedule a viewing", (last.get("reply") or "").lower())
+        self.assertNotIn("Temerloh", last.get("reply") or "")
+        self.assertEqual(last["lead_fields"]["location"], "Bentong")
+        self.assertIn("1,500", str(last["lead_fields"]["budget"]))
+        self.assertNotIn("385", str(last["lead_fields"]["budget"]))
+        background = report["turns"][3]["lead_fields"]["background"]
+        self.assertEqual(background.get("nationality"), "Malaysian")
+        self.assertEqual(background.get("occupation"), "engineer")
+        self.assertTrue(last["handover"]["fired"])
+
+    def test_live_s10_resolve_starts_a_fresh_conversation(self):
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, I want to talk to a real person please"},
+                {"role": "customer", "text": "Hello?"},
+                {"role": "resolve"},
+                {"role": "customer", "text": "Hi, back again"},
+            ],
+            intent="general",
+        )
+        self.assertTrue(report["turns"][0]["handover"]["fired"])
+        reply = report["turns"][3].get("reply") or ""
+        self.assertNotIn("noted your message for our senior property specialist", reply.lower())
+
+    def test_live_s08_sure_is_not_stored_as_a_location(self):
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, I'm a buyer"},
+                {"role": "customer", "text": "Can I send you a photo?"},
+                {"role": "customer", "text": "sure"},
+            ],
+            intent="general",
+        )
+        self.assertNotEqual(report["turns"][2]["lead_fields"].get("location"), "sure")
+        self.assertIn("photo", (report["turns"][2].get("reply") or "").lower())
+
+    def test_live_s06_does_not_invent_kuantan_or_a_budget(self):
+        text = (
+            "Hi, good day. We are currently sourcing agricultural / plantation land. "
+            "Location: Anywhere in Malaysia. Rental: Negotiable."
+        )
+        report = self._run_live(
+            [{"role": "customer", "text": text}],
+            intent="buyer_search",
+            extracted={"location": "Kuantan", "buyer_location": "Kuantan", "budget": "RM 8,000,000", "buyer_budget": "RM 8,000,000"},
+            listing={"id": 8, "title": "Kuantan land", "city": "Kuantan", "price": 8000000, "property_category": ["Land"], "image_urls": []},
+        )
+        fields = report["turns"][0]["lead_fields"]
+        self.assertNotEqual(fields.get("location"), "Kuantan")
+        self.assertNotIn("8,000,000", str(fields.get("budget") or ""))
+
+    def test_live_s09_english_request_after_handover_is_answered_in_english(self):
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi saya Ali"},
+                {"role": "customer", "text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+                {"role": "customer", "text": "Bajet dalam RM500 ribu"},
+                {"role": "customer", "text": "Sorry, can we continue in English please?"},
+            ],
+            intent="buyer_search",
+        )
+        self.assertTrue(report["turns"][2]["handover"]["fired"])
+        reply = report["turns"][3].get("reply") or ""
+        self.assertIn("English", reply)
+        self.assertIn("assigned agent will contact you", reply.lower())
+
     def test_viewing_reply_does_not_confirm_a_slot(self):
         from app.services import agent_logic
 

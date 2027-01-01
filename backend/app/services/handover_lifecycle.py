@@ -42,6 +42,9 @@ def metadata_without_handover(metadata: Optional[dict]) -> dict:
     cleaned = dict(metadata or {})
     for key in PHOTO_HANDOVER_STATE_KEYS:
         cleaned.pop(key, None)
+    cleaned["handover_completed"] = False
+    cleaned.pop("locked_intent", None)
+    cleaned.pop("locked_lead_temp", None)
     return cleaned
 
 
@@ -54,6 +57,12 @@ def clear_handover_flags(session: Optional[dict]) -> dict:
     if session.get("handover_requested") == "photo_no_match":
         session.pop("handover_requested", None)
     session.pop("photo_followup", None)
+    session["handover_completed"] = False
+    session.pop("locked_intent", None)
+    session.pop("locked_lead_temp", None)
+    session.pop("post_handover_concierge", None)
+    if session.get("state") == "HANDED_OVER":
+        session["state"] = "IN_PROGRESS"
     return session
 
 

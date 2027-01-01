@@ -522,9 +522,11 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
         collected["customer_category"] = "landlord"
         session["current_agent"] = "LANDLORD"
         session.setdefault("landlord_track", {})["status"] = "active"
-        if assessment.get("expected_rent"):
-            collected["expected_rent"] = assessment["expected_rent"]
+        rent = assessment.get("expected_rent") or own_landlord_rent(text)
+        if rent:
+            collected["expected_rent"] = rent
             collected["expected_rent_grounded"] = True
+            collected["expected_rental"] = rent
         if not earned:
             _clear_unearned_seller(session, collected)
     elif role == "buyer":
