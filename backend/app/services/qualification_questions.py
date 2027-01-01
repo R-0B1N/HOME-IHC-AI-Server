@@ -771,6 +771,15 @@ def qualification_turn(
         if not stated_towns(stored_location) and not re.search(r"\b(?:from|at|in|near|area|kawasan|kl|kuala lumpur)\b", stored_location, re.IGNORECASE):
             collected.pop("location", None)
             collected.pop("buyer_location", None)
+    asked_before = [str(item).strip() for item in (session.get("asked_question_texts") or [])]
+    if question.strip() in asked_before:
+        from app.services.conversation_processor import _rephrase_question
+
+        question = _rephrase_question(key, language, question)
+    session["last_question_text"] = question
+    session.setdefault("asked_question_texts", [])
+    if question not in session["asked_question_texts"]:
+        session["asked_question_texts"].append(question)
     session["qualification_last_key"] = key
     session["last_asked_field"] = key
     if key == "location":

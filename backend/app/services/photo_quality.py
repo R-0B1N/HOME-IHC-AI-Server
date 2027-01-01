@@ -206,7 +206,7 @@ def apply_style_contract(
     if not style_contract_enabled() or not text or preserve:
         return text or ""
     raw = text.strip()
-    if "mecard.my" in raw or "Personal Buyer" in raw or "Pembeli Peribadi" in raw:
+    if "mecard.my" in raw or "Personal Buyer" in raw or "Pembeli Peribadi" in raw or "digital name card" in raw.lower():
         return raw
     if not first_contact:
         raw = _LEADING_GREETING.sub("", raw).strip()
@@ -233,8 +233,17 @@ def apply_style_contract(
     cleaned = re.sub(r"\s+([,.!?])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip(" ,;")
     if len(cleaned) > max_chars:
-        cut = cleaned[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;")
-        cleaned = cut or cleaned[:max_chars]
+        parts = [part.strip() for part in _SENTENCE_SPLIT.split(cleaned) if part.strip()]
+        kept_parts = []
+        for part in parts:
+            candidate = " ".join(kept_parts + [part]).strip()
+            if kept_parts and len(candidate) > max_chars:
+                break
+            if "http://" in part or "https://" in part:
+                kept_parts.append(part)
+                continue
+            kept_parts.append(part)
+        cleaned = " ".join(kept_parts).strip() or parts[0]
     if not cleaned:
         return TEXT_TURN_NEUTRAL["en"]
     return cleaned

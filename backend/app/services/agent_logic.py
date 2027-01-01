@@ -1352,12 +1352,37 @@ def _simple_post_handover_answer(text: str, language: str, collected: dict, sess
     return None
 
 
+def _lock_explicit_persona(session: dict, collected: dict, text: str, explicit_category) -> None:
+    """Keep the persona the customer stated. A later classifier label cannot replace it."""
+    from app.services.role_contract import assess_turn, is_explicit_seller_statement
+
+    stated = (explicit_category or "").strip().lower()
+    assessed = str(assess_turn(text).get("role") or "").strip().lower()
+    if assessed == "renter":
+        assessed = "tenant"
+    locked = str(session.get("persona_locked") or "").strip().lower()
+    contrary = assessed in {"buyer", "seller", "landlord", "tenant", "agent"} and locked and assessed != locked
+    if locked and not contrary and not (assessed == "seller" and is_explicit_seller_statement(text) and locked != "seller"):
+        kept = "tenant" if locked in {"tenant", "renter"} else locked
+        collected["customer_category"] = kept
+        session["current_agent"] = "RENTER" if kept == "tenant" else kept.upper()
+        return
+    chosen = stated or (assessed if assessed in {"buyer", "seller", "landlord", "tenant", "agent"} else "")
+    if chosen:
+        session["persona_locked"] = chosen
+        collected["customer_category"] = chosen
+        session["current_agent"] = "RENTER" if chosen == "tenant" else chosen.upper()
+
+
 def _restore_held_category(session: dict, collected: dict, text: str) -> None:
     """A classifier label must not replace a role the customer already stated."""
     from app.services.role_contract import assess_turn, own_landlord_rent
 
     prior = str(session.get("_category_before_turn") or "").strip().lower()
-    if prior not in {"landlord", "tenant", "renter", "agent", "broker", "seller"}:
+    locked = str(session.get("persona_locked") or "").strip().lower()
+    if locked in {"buyer", "seller", "landlord", "tenant", "agent", "broker"}:
+        prior = locked
+    if prior not in {"buyer", "landlord", "tenant", "renter", "agent", "broker", "seller"}:
         return
     role = assess_turn(text).get("role")
     explicit_switch = role in {"seller", "landlord", "buyer", "tenant", "agent"} and role != prior
@@ -1864,7 +1889,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     elif (
         turn_intent == "seller_intake"
         or (is_existing_seller and turn_intent not in ["buyer_search", "agent_inquiry", "agent"])
-    ) and str(session.get("_category_before_turn") or "") not in {"landlord", "tenant", "renter", "agent", "broker"}:
+    ) and str(session.get("persona_locked") or session.get("_category_before_turn") or "") not in {"buyer", "landlord", "tenant", "renter", "agent", "broker"}:
         seller_track["status"] = "active"
         seller_track["last_active"] = datetime.datetime.utcnow().isoformat()
         if session.get("latest_document_extract"):
@@ -1915,6 +1940,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if explicit_category == "seller":
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
+    _lock_explicit_persona(session, collected_data, raw_text, explicit_category)
     if re.search(
         r"\b(?:listing|link|screenshot|saw your|this property|this land)\b|链接|截图",
         own_words or raw_text or "",
