@@ -302,6 +302,127 @@ class SimulatorHandoverTests(unittest.TestCase):
         self.assertIn("Irene", irene_view["private_note"])
 
 
+class SimulatorSkipReasonTests(unittest.TestCase):
+    def _env(self):
+        return {
+            "ENVIRONMENT": "staging",
+            "SIMULATOR_ENABLED": "1",
+            "STAGING_INBOX_ID": "4",
+        }
+
+    def _run(self, turns, store=None, secret=None):
+        store = store or MemoryRedis()
+        with patch.dict(os.environ, self._env(), clear=False), \
+             patch("app.api.webhooks.CHATWOOT_WEBHOOK_SECRET", secret):
+            return run_scenario({"name": "skip", "turns": turns}, redis_client=store)
+
+    def test_master_ai_off_reports_the_webhook_skip(self):
+        store = MemoryRedis()
+        store.set("master_ai_enabled", b"false")
+        report = self._run([{"role": "customer", "text": "hello"}], store=store)
+        turn = report["turns"][0]
+        self.assertEqual(turn["outcome"], "skipped")
+        self.assertEqual(turn["webhook_status"], "skipped")
+        self.assertEqual(turn["webhook_reason"], "master_ai_disabled")
+        self.assertEqual(turn["skip_reason"], "empty queue")
+        self.assertIn("Webhook reason: master_ai_disabled", report["markdown"])
+        self.assertIn("Skip reason: empty queue", report["markdown"])
+
+    def test_bypass_ai_reports_the_processor_skip(self):
+        customer = MagicMock()
+        customer.id = "+60000000001"
+        customer.metadata_json = {"manual_bypass_ai": True}
+        with patch(
+            "app.services.conversation_processor.ConversationQueueProcessor.resolve_customer",
+            return_value=(customer, True, "+60000000001", "SIMULATED skip 001", {}),
+        ):
+            report = self._run([{"role": "customer", "text": "hello"}])
+        turn = report["turns"][0]
+        self.assertEqual(turn["outcome"], "skipped")
+        self.assertEqual(turn["webhook_status"], "queued")
+        self.assertEqual(turn["skip_reason"], "bypass_ai is true")
+
+    def test_pause_reports_the_processor_skip(self):
+        report = self._run([
+            {"role": "staff", "name": "Staff", "text": "I have this."},
+            {"role": "customer", "text": "still there?"},
+        ])
+        self.assertEqual(report["turns"][0]["outcome"], "human_outgoing")
+        self.assertIsNone(report["turns"][0]["skip_reason"])
+        self.assertEqual(report["turns"][0]["webhook_status"], "human_pause_set")
+        turn = report["turns"][1]
+        self.assertEqual(turn["outcome"], "skipped_paused")
+        self.assertEqual(turn["webhook_status"], "queued")
+        self.assertEqual(turn["skip_reason"], "human_takeover_pause")
+
+    def test_signed_request_is_queued_when_the_secret_is_set(self):
+        customer = MagicMock()
+        customer.id = "+60000000001"
+        customer.metadata_json = {}
+        with patch(
+            "app.services.conversation_processor.ConversationQueueProcessor.resolve_customer",
+            return_value=(customer, False, "+60000000001", "SIMULATED skip 001", {}),
+        ), patch(
+            "app.services.conversation_processor.ConversationQueueProcessor.build_rbac_and_context",
+            return_value=("customer", {"role": "customer", "data": {}}, "", "general", False, 0.0),
+        ), patch(
+            "app.services.agent_logic.process_persona_state_machine",
+            return_value={"response": "Noted.", "handover": False, "updated_session": {"collected_data": {}}},
+        ):
+            report = self._run(
+                [{"role": "customer", "text": "hello"}],
+                secret="sim-test-secret",
+            )
+        turn = report["turns"][0]
+        self.assertEqual(turn["webhook_status"], "queued")
+        self.assertIsNone(turn["webhook_reason"])
+        self.assertNotEqual(turn["outcome"], "skipped")
+        self.assertNotIn("Missing signature", report["markdown"])
+
+    def test_wrong_signature_is_still_rejected(self):
+        import asyncio
+        from app.api import webhooks as webhooks_module
+
+        class _BadRequest:
+            headers = {
+                "X-Chatwoot-Signature": "sha256=00",
+                "X-Chatwoot-Timestamp": "1",
+            }
+
+            async def body(self):
+                return b'{"event":"message_created"}'
+
+        with patch("app.api.webhooks.CHATWOOT_WEBHOOK_SECRET", "sim-test-secret"):
+            result = asyncio.run(webhooks_module.chatwoot_webhook(_BadRequest()))
+        self.assertEqual(result["status"], "ignored")
+        self.assertEqual(result["reason"], "Invalid signature")
+
+    def test_message_ids_are_unique_across_two_runs_on_one_conversation(self):
+        store = MemoryRedis()
+        env_secret = None
+        with patch.dict(os.environ, self._env(), clear=False), \
+             patch("app.api.webhooks.CHATWOOT_WEBHOOK_SECRET", env_secret):
+            first = run_scenario(
+                {"name": "ids", "turns": [{"role": "customer", "text": "one"}]},
+                redis_client=store,
+            )
+            second = run_scenario(
+                {
+                    "conv_id": first["conversation_id"],
+                    "turns": [{"role": "customer", "text": "two"}],
+                },
+                redis_client=store,
+            )
+        locks = [key for key in store.values if str(key).startswith("chatwoot_lock_msg_")]
+        self.assertEqual(len(locks), 2)
+        self.assertEqual(len(set(locks)), 2)
+        self.assertNotIn("chatwoot_lock_msg_1", locks)
+        self.assertEqual(second["turns"][0]["webhook_status"], "queued")
+        self.assertNotEqual(second["turns"][0]["webhook_reason"], "exact message already processed (debounced)")
+        self.assertIn("webhook_status", first["turns"][0])
+        self.assertIn("skip_reason", first["turns"][0])
+
+
 class SimulatorAuthTests(unittest.TestCase):
     def test_missing_jwt_is_401_and_non_admin_is_403(self):
         from types import SimpleNamespace
