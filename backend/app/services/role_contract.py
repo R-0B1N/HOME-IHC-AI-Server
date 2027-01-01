@@ -46,6 +46,10 @@ TYPE_WORDS = (
     ("rumah", "House"),
     ("land", "Land"),
     ("tanah", "Land"),
+    ("土地", "Land"),
+    ("房子", "House"),
+    ("房屋", "House"),
+    ("店", "Shop"),
     ("地", "Land"),
     ("factory", "Factory"),
     ("warehouse", "Industrial"),
@@ -124,6 +128,7 @@ _EXPLICIT_BUY = re.compile(
     r"|想买"
     r"|要买"
     r"|我要买"
+    r"|买"
     r")",
     re.IGNORECASE,
 )
@@ -201,7 +206,7 @@ _OWN_BUDGET = re.compile(
 _BARE_OWN_BUDGET = re.compile(
     r"(?:"
     r"\b(?:budget|bajet)\b\s*(?:of|around|about|is|:)?\s*(?=(?:rm|myr)\b|\d)"
-    r"|预算\s*(?:是|为|大约)?\s*(?=(?:rm|myr)|\d)"
+    r"|预算\s*(?:是|为|大约)?\s*(?=(?:rm|myr)|\d|五十|五十万|[一二三四五六七八九十]+万)"
     r")",
     re.IGNORECASE,
 )
@@ -321,6 +326,20 @@ def stated_towns(text: str) -> List[str]:
     for town in TOWNS:
         if re.search(rf"\b{re.escape(town)}\b", low):
             found.append(town.title())
+    chinese = {
+        "文冬": "Bentong",
+        "加叻": "Karak",
+        "劳勿": "Raub",
+        "勿洞": "Raub",
+        "淡马鲁": "Temerloh",
+        "淘律洛": "Temerloh",
+        "文德甲": "Mentakab",
+        "文德甫": "Mentakab",
+        "关丹": "Kuantan",
+    }
+    for needle, town in chinese.items():
+        if needle in (text or "") and town not in found:
+            found.append(town)
     return found
 
 
@@ -380,6 +399,9 @@ def own_buyer_budget(text: str) -> Optional[str]:
     found = _first_money(text, _OWN_BUDGET, _BARE_OWN_BUDGET)
     if found:
         return _normalize_budget(found)
+    chinese_amount = _chinese_ringgit(text)
+    if chinese_amount:
+        return chinese_amount
     raw = _clean(text)
     # A short answer to the budget question: "Around RM 800k".
     bare = re.search(
@@ -392,6 +414,33 @@ def own_buyer_budget(text: str) -> Optional[str]:
     if bare and len(raw.split()) <= 8 and not is_listing_question(raw):
         return _normalize_budget(bare.group(0))
     return None
+
+
+_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _chinese_ringgit(text: str) -> Optional[str]:
+    """五十万令吉 and 50万令吉 are the customer's own buy budget."""
+    raw = _clean(text)
+    match = re.search(r"(?:rm\s*)?(\d+)\s*万", raw, re.IGNORECASE)
+    if match:
+        return f"RM{int(match.group(1)) * 10000:,}"
+    match = re.search(r"([一二两三四五六七八九十]+)\s*万", raw)
+    if not match:
+        return None
+    token = match.group(1)
+    if token == "十":
+        value = 10
+    elif token.startswith("十"):
+        value = 10 + _CN_DIGITS.get(token[1:], 0)
+    elif "十" in token:
+        left, right = token.split("十", 1)
+        value = _CN_DIGITS.get(left, 1) * 10 + (_CN_DIGITS.get(right, 0) if right else 0)
+    else:
+        value = _CN_DIGITS.get(token, 0)
+    if value <= 0:
+        return None
+    return f"RM{value * 10000:,}"
 
 
 def _normalize_budget(raw: str) -> str:

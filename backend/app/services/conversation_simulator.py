@@ -413,6 +413,43 @@ def run_scenario(
                     minutes = float(raw_minutes) if raw_minutes else 0
                 clock.advance(minutes)
                 outcome = "clock_advanced"
+            elif role in {"message_updated", "meta_error_131026", "undeliverable"}:
+                last_id = identity.get("last_outbound_id") or _next_message_id()
+                payload = {
+                    "event": "message_updated",
+                    "id": last_id,
+                    "status": "failed",
+                    "message_type": "outgoing",
+                    "private": False,
+                    "content_attributes": {"external_error": "131026: Message undeliverable"},
+                    "conversation": {
+                        "id": identity["conversation_id"],
+                        "inbox_id": 4,
+                        "status": "open",
+                        "meta": {"sender": {"phone_number": identity["phone"], "name": identity["name"]}},
+                    },
+                    "inbox": {"id": 4},
+                    "sender": {
+                        "id": 900000,
+                        "name": identity["name"],
+                        "type": "contact",
+                        "phone_number": identity["phone"],
+                    },
+                }
+                webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
+                outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else "message_updated"
+                extra_events.append("message_updated")
+                new_events = events[before:]
+                replies = [item.get("content") or "" for item in new_events if item.get("kind") == "customer_message"]
+                reply = replies[-1] if replies else ""
+                for item in new_events:
+                    if item.get("kind") == "admin_alert":
+                        extra_events.append({
+                            "event": "admin_alert",
+                            "recipient": item.get("recipient") or "",
+                        })
+                    elif item.get("kind") == "private_note":
+                        extra_events.append("private_note")
             elif role in {"resolve", "reopen"}:
                 status = "resolved" if role == "resolve" else "open"
                 payload = {

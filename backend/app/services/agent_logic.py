@@ -1289,6 +1289,20 @@ def guard_own_staff_phone_reply(
     return _SIGN_FOLLOWUP.get(language, _SIGN_FOLLOWUP["en"])
 
 
+def signed_customer_line(language: str = "en") -> str:
+    """Signed handover line. Malay and Chinese only when the canned-line flag is on."""
+    english = "The assigned agent will contact you as soon as possible."
+    from app.services.phase0_flags import multilang_canned_enabled
+
+    if not multilang_canned_enabled():
+        return english
+    if language == "ms":
+        return "Ejen yang ditugaskan akan menghubungi anda secepat mungkin."
+    if language == "zh":
+        return "负责的经纪会尽快联系您。"
+    return english
+
+
 def _simple_post_handover_answer(text: str, language: str, collected: dict, session: dict):
     """Brief factual answer after handover, or None when the agent must take it."""
     raw = (text or "").lower()
@@ -1477,14 +1491,6 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         session["handover"] = False
         session["post_handover_concierge"] = True
 
-        assigned_specialist = session.get("assigned_agent_name") or "our senior property specialist"
-        assigned_phone = session.get("assigned_agent_phone") or ""
-        specialist_display = (
-            f"{assigned_specialist} ({assigned_phone})"
-            if assigned_phone and assigned_phone not in assigned_specialist
-            else assigned_specialist
-        )
-
         has_question_mark = ("?" in raw_lower or "？" in raw_lower)
         interrogative_pattern = re.compile(
             r"\b(?:what|how|where|when|which|who|why|can\s+you|could\s+you|would\s+you|"
@@ -1524,13 +1530,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             # The assignee name and phone stay out of the customer reply.
             answer_lang = customer_lang
             detected = detect_customer_language(raw_text)
-            if re.search(r"\b(?:pejabat|buka|runding|pukul)\b", raw_lower):
+            if re.search(r"\b(?:pejabat|buka|runding|pukul|boleh|kurangkan|lawatan|harga)\b", raw_lower):
                 detected = "ms"
             if detected in {"ms", "zh"} and not session.get("language_locked"):
                 answer_lang = detected
             simple = _simple_post_handover_answer(raw_text, answer_lang, collected_data, session)
             return {
-                "response": simple or "The assigned agent will contact you as soon as possible.",
+                "response": simple or signed_customer_line(answer_lang),
                 "handover": False,
                 "promises_handover": False,
                 "post_handover_concierge": True,
@@ -1538,35 +1544,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 "updated_session": session,
             }
         else:
-            name_suffix = f", {current_user_name}" if current_user_name else ""
-            if customer_lang == "zh":
-                thank_you_resp = (
-                    f"非常感谢您的联系与补充信息{f'，{current_user_name}' if current_user_name else ''}！😊 "
-                    f"我们已将您的最新讯息记录并转交予您的专属顾问 {specialist_display}，专员将会尽快与您直接跟进。"
-                )
-            elif customer_lang == "ms":
-                thank_you_resp = (
-                    f"Terima kasih kerana menghubungi Home IHC{name_suffix}! 😊 "
-                    f"Maklumat tambahan anda telah direkodkan untuk perunding kanan kami {specialist_display}, "
-                    f"yang akan membantu anda secara langsung sebentar lagi."
-                )
-            else:
-                from app.services.phase0_flags import signed_handover_wording_enabled
-
-                if signed_handover_wording_enabled():
-                    thank_you_resp = (
-                        f"Thank you for contacting Home IHC{name_suffix}! "
-                        f"We have noted your message for {specialist_display}. "
-                        "The assigned agent will contact you as soon as possible."
-                    )
-                else:
-                    thank_you_resp = (
-                        f"Thank you for contacting Home IHC{name_suffix}! 😊 "
-                        f"We have noted your message for our senior specialist {specialist_display}, "
-                        f"who will assist you directly shortly."
-                    )
+            # A later note after handover is not a new greeting, and it never
+            # names the assignee. The signed line is the whole customer reply.
             return {
-                "response": thank_you_resp,
+                "response": signed_customer_line(customer_lang),
                 "handover": False,
                 "promises_handover": False,
                 "post_handover_concierge": True,

@@ -591,6 +591,141 @@ class QaRerunRegressionTests(unittest.TestCase):
         self.assertNotIn("I have scheduled your onsite viewing", source)
         self.assertIn("The assigned agent will contact you as soon as possible.", source)
 
+    def test_customer_templates_and_sanitizer_hide_staff(self):
+        from app.services.canned_lines import load_canned_lines
+        from app.services.conversation_processor import sanitize_customer_reply
+
+        def walk(node, path=""):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield from walk(value, f"{path}.{key}" if path else key)
+            elif isinstance(node, str):
+                yield path, node
+
+        for key, text in walk(load_canned_lines()):
+            lowered = text.lower()
+            self.assertNotIn("{assignee}", lowered, key)
+            self.assertNotIn("{agent}", lowered, key)
+            self.assertNotIn("{specialist", lowered, key)
+            self.assertNotRegex(text, r"\d{8,}", key)
+        leaked = sanitize_customer_reply(
+            "We have noted your message for QA Staff. Call 011-0000 1111.",
+            {"assigned_agent_name": "QA Staff", "assigned_agent_phone": "011-0000 1111"},
+        )
+        self.assertNotIn("QA Staff", leaked)
+        self.assertNotIn("1111", leaked)
+
+    def test_live_s02_post_handover_does_not_greet_or_leak(self):
+        report = self._run_live([
+            {"text": "Hi saya QA"},
+            {"text": "Can help to selle my father's house at bentong ?"},
+            {"text": (
+                "Location: No 1, Lorong QA. Taman Bentong Makmur. Bentong, Pahang.\n\n"
+                "Property type: Double storey house.\n\nSelling price: Estimated RM600,000."
+            )},
+            {"text": "sq ft and tenure need to check the house document"},
+            {"text": "okay thank you"},
+        ], intent="seller_intake")
+        turns = report["turns"]
+        self.assertTrue(turns[2]["handover"]["fired"] or turns[1]["handover"]["fired"])
+        for turn in turns[3:]:
+            reply = turn.get("reply") or ""
+            self.assertNotIn("Thank you for contacting Home IHC", reply)
+            self.assertNotIn("noted your message for", reply.lower())
+            self.assertNotRegex(reply, r"\d{4,}")
+
+    def test_live_s09_complicated_line_follows_the_canned_flag(self):
+        turns = [
+            {"text": "Hi saya Ali"},
+            {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+            {"text": "Bajet dalam RM500 ribu"},
+            {"text": "Boleh kurangkan harga dan atur lawatan hari Sabtu?"},
+        ]
+        os.environ.pop("MULTILANG_CANNED_ENABLED", None)
+        off = self._run_live(turns, intent="buyer_search")
+        self.assertEqual(
+            off["turns"][3]["reply"],
+            "The assigned agent will contact you as soon as possible.",
+        )
+        with __import__("unittest.mock").mock.patch.dict(os.environ, {"MULTILANG_CANNED_ENABLED": "1"}):
+            on_ms = self._run_live(turns, intent="buyer_search")
+            on_zh = self._run_live([
+                {"text": "你好"},
+                {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+                {"text": "预算大约50万令吉"},
+                {"text": "可以减价并安排星期六看房吗？"},
+            ], intent="buyer_search")
+        self.assertIn("Ejen yang ditugaskan", on_ms["turns"][3]["reply"])
+        self.assertIn("负责的经纪", on_zh["turns"][3]["reply"])
+
+    def test_live_s09_chinese_town_type_and_budget_hand_over(self):
+        from app.services.role_contract import own_buyer_budget, stated_towns, stated_type
+
+        self.assertEqual(stated_towns("我想在文冬买农业地"), ["Bentong"])
+        self.assertEqual(stated_towns("加叻或Karak"), ["Karak"])
+        self.assertEqual(stated_type("农业地"), "Land")
+        self.assertEqual(stated_type("房子"), "House")
+        self.assertEqual(stated_type("店"), "Shop")
+        self.assertEqual(own_buyer_budget("预算大约五十万令吉"), "RM500,000")
+        self.assertEqual(own_buyer_budget("预算大约50万令吉"), "RM500,000")
+        self.assertEqual(own_buyer_budget("RM50万"), "RM500,000")
+        report = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+            {"text": "预算大约五十万令吉"},
+        ], intent="buyer_search")
+        turn = report["turns"][2]
+        fields = turn["lead_fields"]
+        self.assertTrue(fields.get("location"))
+        self.assertEqual(fields.get("budget"), "RM500,000")
+        self.assertTrue(turn["handover"]["fired"])
+
+    def test_live_s04_owner_question_is_not_repeated(self):
+        report = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+            {"text": "1,600 sq ft ground floor, asking RM2,500 a month, available from February"},
+        ], intent="seller_intake")
+        replies = [turn.get("reply") or "" for turn in report["turns"]]
+        owner_asks = sum("property owner" in reply.lower() or "representing the owner" in reply.lower() for reply in replies)
+        self.assertLessEqual(owner_asks, 2)
+        self.assertNotIn("property owner", replies[2].lower())
+
+    def test_live_s03_personal_tenant_skips_company_and_keeps_move_in(self):
+        report = self._run_live([
+            {"text": "Hi, looking for a house to rent in Bentong"},
+            {"text": "Residential, for my family"},
+            {"text": "For myself, personal name"},
+            {"text": "Name is QA Tenant, Malaysian, engineer"},
+            {"text": "Move in January, 1 year, 4 pax"},
+        ], intent="tenant_search")
+        turns = report["turns"]
+        self.assertNotIn("company name", (turns[3].get("reply") or "").lower())
+        background = turns[4]["lead_fields"].get("background") or {}
+        self.assertNotEqual(background.get("employer"), "Move in January, 1 year, 4 pax")
+        self.assertTrue(background.get("move_in"))
+        self.assertTrue(background.get("pax"))
+
+    def test_live_131026_alerts_and_sends_no_customer_reply(self):
+        env = {
+            "ENVIRONMENT": "staging",
+            "ADMIN_ALERT_RECIPIENTS_OVERRIDE": "+60000000111",
+            "ADMIN_ALERTS_DRY_RUN": "1",
+        }
+        with __import__("unittest.mock").mock.patch.dict(os.environ, env):
+            report = self._run_live([
+                {"text": "Hi, looking for a house to rent in Bentong"},
+                {"role": "meta_error_131026", "text": ""},
+            ], intent="tenant_search")
+        turns = report["turns"]
+        self.assertEqual(turns[1].get("reply") or "", "")
+        alerts = [event for event in turns[1].get("events") or [] if isinstance(event, dict) and event.get("event") == "admin_alert"]
+        self.assertTrue(alerts)
+        self.assertTrue(all(str(item.get("recipient") or "").startswith("…") or "*" in str(item.get("recipient") or "") for item in alerts))
+        self.assertNotIn("0000000111", str(turns[1]))
+
 
 if __name__ == "__main__":
     unittest.main()

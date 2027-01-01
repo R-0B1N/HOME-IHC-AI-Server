@@ -90,6 +90,77 @@ from app.services.system_prompts import is_handover_promised, strip_vision_artif
 
 logger = logging.getLogger(__name__)
 
+_STAFF_PHONE_DIGITS = ("601165144931",)
+
+
+def _staff_identifiers(session: Optional[dict]) -> List[str]:
+    """Assignee names and staff phone digits that must not reach a customer."""
+    found = []
+    session = session if isinstance(session, dict) else {}
+    for key in ("assigned_agent_name", "assigned_agent_phone"):
+        value = str(session.get(key) or "").strip()
+        if value:
+            found.append(value)
+    try:
+        from app.services.system_prompts import IRENE_DISPLAY_PHONE, IRENE_MAIN_PHONE
+
+        found.extend([IRENE_MAIN_PHONE, IRENE_DISPLAY_PHONE])
+    except Exception:
+        pass
+    try:
+        db = SessionLocal()
+        try:
+            for user in db.query(User).all():
+                name = str(getattr(user, "full_name", None) or getattr(user, "name", None) or "").strip()
+                phone = str(getattr(user, "phone", None) or getattr(user, "phone_number", None) or "").strip()
+                if name:
+                    found.append(name)
+                if phone:
+                    found.append(phone)
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return found
+
+
+def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
+    """Strip assignee names and staff phone numbers from a customer reply."""
+    cleaned = str(text or "")
+    if not cleaned:
+        return cleaned
+    changed = False
+    greeting = any(marker in cleaned.lower() for marker in ("digital name card", "电子名片", "kad nama digital"))
+    published = set()
+    if greeting:
+        try:
+            from app.services.system_prompts import IRENE_DISPLAY_PHONE, IRENE_MAIN_PHONE
+
+            published.update({IRENE_MAIN_PHONE, IRENE_DISPLAY_PHONE, "Irene Leong"})
+        except Exception:
+            pass
+    for token in _staff_identifiers(session):
+        if len(token) < 3 or token in published:
+            continue
+        if token.lower() in cleaned.lower():
+            cleaned = re.sub(re.escape(token), "", cleaned, flags=re.IGNORECASE)
+            changed = True
+    digits = re.sub(r"\D", "", cleaned)
+    if not greeting:
+        for staff in _STAFF_PHONE_DIGITS:
+            if staff and staff in digits:
+                cleaned = re.sub(r"\+?\d[\d\s\-()]{6,}\d", "", cleaned)
+                changed = True
+                break
+    if changed:
+        logger.warning("customer reply sanitizer removed a staff name or phone")
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.")
+        if not cleaned:
+            from app.services.agent_logic import signed_customer_line
+
+            cleaned = signed_customer_line((session or {}).get("language") or "en")
+    return cleaned
+
 PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
 
@@ -1834,6 +1905,11 @@ class ConversationQueueProcessor:
         # 2. Main response text
         logger.info(f"Sending response to conversation {conversation_id}")
         try:
+            try:
+                live_session = SessionManager.get_session(phone_number) or {}
+            except Exception:
+                live_session = {}
+            response_text = sanitize_customer_reply(response_text, live_session)
             send_message(conversation_id, response_text)
             self._reply_claimed = True
         except Exception as me:
@@ -2316,7 +2392,9 @@ class ConversationQueueProcessor:
             or agent_result.get("handover_reason") == "photo_no_match"
         )
         if (handover_initiated or bool(agent_result.get("handover"))) and not photo_handover_turn:
-            response_text = "The assigned agent will contact you as soon as possible."
+            from app.services.agent_logic import signed_customer_line
+
+            response_text = signed_customer_line(session.get("language") or "en")
 
         from app.services.photo_quality import apply_style_contract, guard_unbacked_photo_promise
 
@@ -2344,7 +2422,9 @@ class ConversationQueueProcessor:
         from app.services.system_prompts import is_explicit_handover_request
 
         if handover_result and is_explicit_handover_request(turn_text or ""):
-            response_text = "The assigned agent will contact you as soon as possible."
+            from app.services.agent_logic import signed_customer_line
+
+            response_text = signed_customer_line(session.get("language") or "en")
 
         # 10. Dispatch media, response text, and viewing forms.
         # Recheck the human pause here so a staff reply during the debounce
