@@ -1,3 +1,4 @@
+import contextvars
 import json
 import logging
 import os
@@ -328,25 +329,41 @@ def resolve_whatsapp_phone_number_id(inbox_id: int, override_phone_number_id: st
     return api_key, str(phone_number_id)
 
 
-_PUBLIC_REPLY_CONTEXT = {"session": None, "turn_text": ""}
+_PUBLIC_REPLY_CONTEXT = contextvars.ContextVar("ihc_public_reply", default=None)
 
 
-def bind_public_reply_context(session, turn_text: str = "") -> None:
-    """Remember the session the next public customer message belongs to."""
-    _PUBLIC_REPLY_CONTEXT["session"] = session if isinstance(session, dict) else {}
-    _PUBLIC_REPLY_CONTEXT["turn_text"] = turn_text or ""
+def bind_public_reply_context(conversation_id, session, turn_text: str = ""):
+    """Bind this conversation's session for the next public customer message."""
+    return _PUBLIC_REPLY_CONTEXT.set({
+        "conversation_id": conversation_id,
+        "session": session if isinstance(session, dict) else {},
+        "turn_text": turn_text or "",
+    })
 
 
-def _finalize_outgoing_customer_text(content) -> str:
-    """Every public customer message passes the final send check."""
-    from app.services.conversation_processor import finalize_customer_reply
+def reset_public_reply_context(token) -> None:
+    if token is not None:
+        _PUBLIC_REPLY_CONTEXT.reset(token)
 
-    session = _PUBLIC_REPLY_CONTEXT.get("session")
-    turn_text = _PUBLIC_REPLY_CONTEXT.get("turn_text") or ""
-    finalized = finalize_customer_reply(content, session if isinstance(session, dict) else {}, turn_text=turn_text)
-    if not str(finalized or "").strip():
-        finalized = finalize_customer_reply("", session if isinstance(session, dict) else {}, turn_text=turn_text)
-    return str(finalized or "").strip()
+
+def _prepare_public_content(conversation_id, content):
+    """Full intake rules only for the bound conversation. Other sends keep their text."""
+    ctx = _PUBLIC_REPLY_CONTEXT.get()
+    bound = isinstance(ctx, dict) and ctx.get("conversation_id") == conversation_id
+    if bound:
+        from app.services.conversation_processor import finalize_customer_reply
+
+        session = ctx.get("session") if isinstance(ctx.get("session"), dict) else {}
+        finalized = finalize_customer_reply(content, session, turn_text=ctx.get("turn_text") or "")
+        if not str(finalized or "").strip():
+            finalized = finalize_customer_reply("", session, turn_text=ctx.get("turn_text") or "")
+        return str(finalized or "").strip()
+    text = "" if content is None else str(content)
+    if not text.strip():
+        logger.error("empty public message skipped conversation_id=%s", conversation_id)
+        _simulator_capture("send_invariant_empty", conversation_id=conversation_id)
+        return None
+    return text
 
 
 def send_message(conversation_id: int, content: str):
@@ -354,7 +371,9 @@ def send_message(conversation_id: int, content: str):
     Sends a message back to the Chatwoot conversation.
     In staging, guards against dispatching public messages to production inboxes.
     """
-    content = _finalize_outgoing_customer_text(content)
+    content = _prepare_public_content(conversation_id, content)
+    if content is None:
+        return {"skipped": "empty"}
     captured = _simulator_capture("customer_message", conversation_id=conversation_id, content=content)
     if captured:
         return captured
@@ -455,7 +474,10 @@ def send_message_with_attachment(conversation_id: int, content: str, file_name: 
         logger.info("outbound blocked; public attachment not posted conversation_id=%s", conversation_id)
         return {"skipped": "outbound_blocked"}
     if not is_private:
-        content = _finalize_outgoing_customer_text(content)
+        prepared = _prepare_public_content(conversation_id, content)
+        if prepared is None:
+            return {"skipped": "empty"}
+        content = prepared
     data = {
         "content": content,
         "message_type": "outgoing",

@@ -2930,21 +2930,30 @@ class ConversationQueueProcessor:
         # or the model call cancels this public reply.
         self._turn_text = turn_text
         response_text = "" if response_text is None else str(response_text)
+        reply_token = None
         try:
             from app.services.chatwoot import bind_public_reply_context
 
-            bind_public_reply_context(session, turn_text)
+            reply_token = bind_public_reply_context(conversation_id, session, turn_text)
         except Exception:
-            pass
-        dispatch_result = self.dispatch_media_and_response(
-            conversation_id=conversation_id,
-            images_to_send=images_to_send,
-            response_text=response_text,
-            agent_result=agent_result,
-            customer=customer,
-            phone_number=phone_number,
-            contact_name=contact_name,
-        )
+            reply_token = None
+        try:
+            dispatch_result = self.dispatch_media_and_response(
+                conversation_id=conversation_id,
+                images_to_send=images_to_send,
+                response_text=response_text,
+                agent_result=agent_result,
+                customer=customer,
+                phone_number=phone_number,
+                contact_name=contact_name,
+            )
+        finally:
+            try:
+                from app.services.chatwoot import reset_public_reply_context
+
+                reset_public_reply_context(reply_token)
+            except Exception:
+                pass
         if dispatch_result == "paused":
             self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}

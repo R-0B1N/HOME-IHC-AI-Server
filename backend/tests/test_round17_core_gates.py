@@ -35,21 +35,96 @@ class Round17CoreGateTests(unittest.TestCase):
                     continue
                 self.assertTrue((turn.get("reply") or "").strip(), reply)
 
-    def test_send_message_never_records_an_empty_customer_reply(self):
+    def test_unbound_empty_send_is_not_posted(self):
         from app.services.outbound_capture import capture_events
 
         bucket = []
         token = capture_events.set(bucket)
         try:
-            send_message(1, "")
-            send_message(1, None)
-            send_message(1, "   ")
+            results = [send_message(1, ""), send_message(1, None), send_message(1, "   ")]
         finally:
             capture_events.reset(token)
-        sent = [event for event in bucket if event.get("kind") == "customer_message"]
-        self.assertEqual(len(sent), 3)
-        for event in sent:
-            self.assertTrue(str(event.get("content") or "").strip())
+        self.assertTrue(all(item == {"skipped": "empty"} for item in results))
+        self.assertFalse(any(event.get("kind") == "customer_message" for event in bucket))
+        self.assertEqual(sum(1 for event in bucket if event.get("kind") == "send_invariant_empty"), 3)
+
+    def test_viewing_acknowledgement_send_is_unchanged(self):
+        from app.services.chatwoot import send_message_with_attachment
+        from app.services.outbound_capture import capture_events
+
+        caption = (
+            "Dear Customer, here is your Customer Property Viewing Acknowledgement "
+            "(Form No: VA-1). The assigned agent will contact you to confirm the viewing."
+        )
+        captured = {}
+
+        class _Resp:
+            status_code = 200
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return {"id": 1}
+
+        def _post(method, url, headers=None, data=None, files=None, **_kwargs):
+            captured["content"] = (data or {}).get("content")
+            return _Resp()
+
+        with patch("app.services.chatwoot._chatwoot_http", side_effect=_post), \
+             patch("app.services.chatwoot.is_outbound_blocked", return_value=False):
+            send_message_with_attachment(22, caption, "ack.pdf", b"%PDF", "application/pdf")
+        self.assertEqual(captured.get("content"), caption)
+
+    def test_nurture_send_is_unchanged(self):
+        from app.services.outbound_capture import capture_events
+
+        text = "Just checking in. The assigned agent will contact you to confirm the viewing."
+        bucket = []
+        token = capture_events.set(bucket)
+        try:
+            send_message(33, text)
+        finally:
+            capture_events.reset(token)
+        posted = [event.get("content") for event in bucket if event.get("kind") == "customer_message"]
+        self.assertEqual(posted, [text])
+
+    def test_interleaved_conversations_do_not_share_reply_context(self):
+        from app.services.chatwoot import bind_public_reply_context, reset_public_reply_context
+        from app.services.outbound_capture import capture_events
+
+        bucket = []
+        token = capture_events.set(bucket)
+        first = bind_public_reply_context(
+            41,
+            {"language": "ms", "collected_data": {"customer_category": "buyer", "location": "Bentong"}},
+            "Saya nak beli tanah",
+        )
+        try:
+            send_message(42, "The assigned agent will contact you to confirm the viewing.")
+            send_message(41, "")
+        finally:
+            reset_public_reply_context(first)
+            capture_events.reset(token)
+        posted = {event.get("conversation_id"): event.get("content") for event in bucket if event.get("kind") == "customer_message"}
+        self.assertEqual(posted.get(42), "The assigned agent will contact you to confirm the viewing.")
+        self.assertTrue(str(posted.get(41) or "").strip())
+        self.assertNotEqual(posted.get(41), posted.get(42))
+
+    def test_finalize_is_idempotent_on_the_replay_corpus(self):
+        corpus = (
+            "",
+            "   ",
+            "Thanks, I have noted that.",
+            "https://my.mecard.my/1733211127). I have several listings.",
+            "Pejabat dibuka. Where is the property located?",
+            "I have referred it to our team and the agent will follow up.",
+            "What is your budget? Which area are you looking in?",
+            "Berikut ialah hartanah yang sepadan: Tanah Getah, 9 ekar, di Bentong, RM900,000. Berapakah bajet anda?",
+        )
+        session = {"language": "en", "collected_data": {"customer_category": "buyer", "location": "Bentong"}}
+        for text in corpus:
+            once = finalize_customer_reply(text, dict(session), turn_text="Personal buyer")
+            twice = finalize_customer_reply(once, dict(session), turn_text="Personal buyer")
+            self.assertEqual(twice, once, text)
 
     def test_personal_buyer_survives_adversarial_agent_and_seller_labels(self):
         cases = (
