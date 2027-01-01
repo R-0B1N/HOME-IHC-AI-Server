@@ -59,7 +59,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?？！])\s+")
 _FILLER_CLOSER = re.compile(
     r"^(?:please\s+let\s+me\s+know\s+if|please\s+feel\s+free|feel\s+free\s+to|"
     r"don'?t\s+hesitate|do\s+not\s+hesitate|let\s+me\s+know\s+if\s+you|"
-    r"if\s+there(?:'s|\s+is)\s+anything\s+else|happy\s+to\s+(?:help|assist)\s+further|"
+    r"if\s+there(?:'s|\s+is)\s+anything\s+else|happy\s+to\s+(?:help|assist)(?:\s+you|\s+further)?|"
     r"in\s+the\s+meantime,\s+please)",
     re.IGNORECASE,
 )

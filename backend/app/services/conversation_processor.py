@@ -251,6 +251,74 @@ def sanitize_customer_reply(text: str, session: Optional[dict] = None) -> str:
         result = signed_customer_line((session or {}).get("language") or "en")
     return result
 
+_QUESTION_FIELDS = (
+    ("location", ("which area", "location", "kawasan", "地区", "哪里", "在哪")),
+    ("budget", ("budget", "bajet", "预算")),
+    ("timeline", ("available", "availability", "bila", "什么时候")),
+    ("agency", ("agency", "agensi", "经纪公司")),
+    ("asking_price", ("rent do you expect", "monthly rent", "sewa", "租金")),
+    ("owner_role", ("property owner", "pemilik", "业主")),
+    ("agency_card", ("name card", "kad nama", "名片")),
+    ("listing_link", ("listing link", "screenshot", "property link", "pautan", "链接", "截图")),
+)
+
+
+def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> str:
+    """Drop a question about a field already filled or asked on the previous turn."""
+    session = session if isinstance(session, dict) else {}
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    previous = session.get("previous_asked_field")
+    filled = {
+        "location": bool(collected.get("location") or collected.get("buyer_location")),
+        "budget": bool(collected.get("budget") or collected.get("buyer_budget") or collected.get("rent_budget")),
+        "timeline": bool(collected.get("selling_timeline") or collected.get("available_from")),
+        "agency": bool(collected.get("company_name")),
+        "asking_price": bool(collected.get("expected_rent") or collected.get("asking_price")),
+        "owner_role": bool(collected.get("ownership_status")),
+        "agency_card": bool(collected.get("agency_card_answered") or collected.get("agency_card")),
+        "listing_link": bool(collected.get("listing_link_answered") or collected.get("property_of_interest")),
+    }
+    kept = []
+    dropped = False
+    for sentence in re.split(r"(?<=[?？.])\s+", str(text or "")):
+        low = sentence.lower()
+        field = None
+        if "?" in sentence or "？" in sentence:
+            for key, needles in _QUESTION_FIELDS:
+                if any(needle in low or needle in sentence for needle in needles):
+                    field = key
+                    break
+        if field and (filled.get(field) or field == previous):
+            dropped = True
+            continue
+        if sentence.strip():
+            kept.append(sentence.strip())
+    cleaned = " ".join(kept).strip()
+    if dropped:
+        logger.info("question_suppressed")
+        try:
+            from app.services.chatwoot import _simulator_capture
+
+            _simulator_capture("question_suppressed")
+        except Exception:
+            pass
+        if "?" not in cleaned and "？" not in cleaned:
+            from app.services.qualification_questions import next_qualification_question
+
+            role = str(collected.get("customer_category") or "buyer")
+            _key, question = next_qualification_question(
+                role,
+                collected,
+                session.get("language") or "en",
+                last_key=previous,
+                advance=False,
+            )
+            if question and _key != previous:
+                cleaned = f"{cleaned} {question}".strip()
+                session["last_asked_field"] = _key
+    return cleaned or str(text or "")
+
+
 PHOTO_ALERT_DEDUPE_SECONDS = 24 * 60 * 60
 PHOTO_HANDOVER_LABELS = ("photo-needs-agent", "handover_initiated")
 
@@ -2002,11 +2070,18 @@ class ConversationQueueProcessor:
         # 2. Main response text
         logger.info(f"Sending response to conversation {conversation_id}")
         try:
-            try:
-                live_session = SessionManager.get_session(phone_number) or {}
-            except Exception:
-                live_session = {}
+            live_session = (agent_result or {}).get("updated_session") if isinstance(agent_result, dict) else None
+            if not isinstance(live_session, dict) or not live_session:
+                try:
+                    live_session = SessionManager.get_session(phone_number) or {}
+                except Exception:
+                    live_session = {}
             response_text = sanitize_customer_reply(response_text, live_session)
+            response_text = suppress_repeated_questions(response_text, live_session)
+            try:
+                SessionManager.save_session(phone_number, live_session)
+            except Exception:
+                pass
             if not str(response_text or "").strip():
                 response_text = "Thanks, I have noted that. How can I help you with the property?"
                 logger.error("empty customer reply replaced with a deterministic fallback conv=%s", conversation_id)

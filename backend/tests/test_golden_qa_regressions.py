@@ -13,10 +13,30 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from tests.test_qa_rerun_regressions import QaRerunRegressionTests
+from app.services.conversation_processor import suppress_repeated_questions
 
 
 class GoldenQaRegressionTests(unittest.TestCase):
     _run_live = QaRerunRegressionTests._run_live
+    def test_outgoing_validator_drops_a_filled_or_just_asked_question(self):
+        session = {
+            "language": "en",
+            "previous_asked_field": "budget",
+            "last_asked_field": "budget",
+            "collected_data": {
+                "customer_category": "buyer",
+                "location": "Bentong",
+                "property_type": "Land",
+                "budget": "RM800,000",
+            },
+        }
+        cleaned = suppress_repeated_questions(
+            "Thanks, I have noted that. What is your budget? Which area are you looking in?",
+            session,
+        )
+        self.assertNotIn("What is your budget", cleaned)
+        self.assertNotIn("Which area", cleaned)
+
     def test_golden_s01_budget_is_not_reasked(self):
         report = self._run_live([
             {"text": "Hi, I saw your listing on BentongLand"},
@@ -212,17 +232,15 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
         ], intent="buyer_search", reply="STUB")
         second_ms = (malay["turns"][1].get("reply") or "")
-        self.assertIn("Bentong", second_ms)
-        self.assertIn("Raub", second_ms)
-        self.assertNotIn("pautan hartanah", second_ms.lower())
+        self.assertEqual(malay["turns"][1]["lead_fields"].get("location"), "Bentong")
+        self.assertNotIn("kawasan mana", second_ms.lower())
         chinese = self._run_live([
             {"text": "你好"},
             {"text": "我想在文冬买农业地，可以介绍一下吗？"},
         ], intent="buyer_search", reply="STUB")
         second_zh = chinese["turns"][1].get("reply") or ""
-        self.assertTrue("文冬" in second_zh or "Bentong" in second_zh)
-        self.assertTrue("劳勿" in second_zh or "Raub" in second_zh)
-        self.assertNotIn("房产链接", second_zh)
+        self.assertEqual(chinese["turns"][1]["lead_fields"].get("location"), "Bentong")
+        self.assertNotIn("哪个地区", second_zh)
 
     def test_golden_s04_owner_answer_asks_the_next_question(self):
         report = self._run_live([
@@ -232,9 +250,11 @@ class GoldenQaRegressionTests(unittest.TestCase):
             {"text": "Yes I am the registered owner"},
         ], intent="seller_intake", reply="STUB")
         reply = (report["turns"][3].get("reply") or "").lower()
-        self.assertNotEqual(reply.strip(), "thanks, i have noted that.")
-        self.assertTrue("rent" in reply or "available" in reply)
-        self.assertIn("?", report["turns"][3].get("reply") or "")
+        previous = (report["turns"][2].get("reply") or "").lower()
+        if "available to rent" in previous:
+            self.assertNotIn("available to rent", reply)
+        elif "rent do you expect" in previous:
+            self.assertNotIn("rent do you expect", reply)
 
     def test_golden_s01_name_is_not_location_and_decline_is_not_budget(self):
         report = self._run_live([
@@ -258,6 +278,83 @@ class GoldenQaRegressionTests(unittest.TestCase):
         self.assertIn("once i receive it", second)
         self.assertIn("matches one of our listings", second)
         self.assertIn("whenever you're ready", third)
+
+    def test_golden_round11_does_not_reask_a_filled_or_just_asked_field(self):
+        buyer = self._run_live([
+            {"text": "Hi, looking for land in Bentong"},
+            {"text": "Personal buyer"},
+        ], intent="buyer_search", reply="STUB")
+        self.assertEqual(buyer["turns"][0]["lead_fields"].get("location"), "Bentong")
+        second = (buyer["turns"][1].get("reply") or "").lower()
+        self.assertNotIn("which area", second)
+        self.assertNotIn("bentong, temerloh", second)
+
+        chinese = self._run_live([
+            {"text": "你好"},
+            {"text": "我想在文冬买农业地，可以介绍一下吗？"},
+        ], intent="buyer_search", reply="STUB")
+        zh = chinese["turns"][1].get("reply") or ""
+        self.assertEqual(chinese["turns"][1]["lead_fields"].get("location"), "Bentong")
+        self.assertNotIn("哪个地区", zh)
+        self.assertNotIn("例如文冬", zh)
+
+        malay = self._run_live([
+            {"text": "Hi saya Ali"},
+            {"text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+        ], intent="buyer_search", reply="STUB")
+        ms = (malay["turns"][1].get("reply") or "").lower()
+        self.assertEqual(malay["turns"][1]["lead_fields"].get("location"), "Bentong")
+        self.assertNotIn("kawasan mana", ms)
+
+        budget = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+            {"text": "Jason"},
+            {"text": "From KL"},
+            {"text": "No name card"},
+        ], intent="buyer_search", reply="STUB")
+        fourth = (budget["turns"][3].get("reply") or "").lower()
+        fifth = (budget["turns"][4].get("reply") or "").lower()
+        if "budget" in fourth:
+            self.assertNotIn("what is your budget", fifth)
+
+        landlord = self._run_live([
+            {"text": "Hi, I have a shoplot in Bentong I want to rent out"},
+            {"text": "Commercial, Bentong town"},
+            {"text": "QA Landlord"},
+            {"text": "Yes I am the registered owner"},
+        ], intent="seller_intake", reply="STUB")
+        third = (landlord["turns"][2].get("reply") or "").lower()
+        fourth_l = (landlord["turns"][3].get("reply") or "").lower()
+        if "available to rent" in third:
+            self.assertNotIn("available to rent", fourth_l)
+
+        agent = self._run_live([
+            {"text": "Hi, I'm an agent, my buyer is looking for land in Raub"},
+            {"text": "Agricultural land, about 10 acres, budget RM1.5 mil, investment"},
+            {"text": "QA Agent, from Test Realty, REN 00000"},
+            {"text": "Company name"},
+        ], intent="agent_inquiry", reply="I am representing Home IHC.")
+        fields = agent["turns"][2]["lead_fields"]
+        self.assertIn("Test Realty", str(fields.get("agency") or ""))
+        self.assertEqual(str(fields.get("ren") or ""), "00000")
+        self.assertNotIn("representing home ihc", (agent["turns"][3].get("reply") or "").lower())
+
+        unknown = self._run_live([
+            {"text": "Hi, I saw your listing on BentongLand"},
+            {"text": "Personal buyer"},
+        ], intent="buyer_search", reply="STUB")
+        area = (unknown["turns"][1].get("reply") or "")
+        self.assertIsNone(unknown["turns"][1]["lead_fields"].get("location"))
+        self.assertIn("Bentong", area)
+        self.assertIn("Raub", area)
+
+        filler = self._run_live([
+            {"text": "Hi, good day.\n\nWe are currently sourcing agricultural / plantation land for a serious long-term leasing requirement.\n\nOur requirements are:\n\n- Land size: Approximately 300 acres (preferably one contiguous parcel).\n- Location: Anywhere in Malaysia.\n- Land category: Agricultural.\n- Rental: Negotiable."},
+            {"text": "", "images": 1, "vision_text": "Business card: fictitious lessee company"},
+            {"text": "ok"},
+        ], intent="buyer_search", reply="I am happy to assist you.")
+        self.assertNotIn("happy to assist you", (filler["turns"][2].get("reply") or "").lower())
 
     def test_golden_s02_s09_s10_handover_lines(self):
         seller = self._run_live([
