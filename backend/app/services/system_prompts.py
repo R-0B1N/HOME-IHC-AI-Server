@@ -532,8 +532,8 @@ def get_multilingual_disambiguation_request(language: str, customer_name: str = 
         )
     else:
         return (
-            f"Hello{name_str}! 😊 To check the exact details and rental/price for this shop immediately, "
-            f"could you share a screenshot, photo, or link of the advertisement you saw? Or let me know the approximate shop or road name, and I'll verify it right away!"
+            f"Hello{name_str}! 😊 To check the exact details and price for this listing, "
+            f"could you share a screenshot, photo, or link of the advertisement you saw? Or let me know the approximate road name, and I'll verify it right away!"
         )
 
 

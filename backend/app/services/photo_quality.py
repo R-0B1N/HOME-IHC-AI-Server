@@ -82,6 +82,8 @@ def classify_photo_text(text: str) -> str:
     phone, or email and no rent/sale offer is a business card.
     """
     raw = text or ""
+    if re.search(r"\b(?:business\s*card|name\s*card|kad\s*nama)\b", raw, re.IGNORECASE):
+        return "business_card"
     if _SIGN_OFFER.search(raw):
         return "sign"
     if _DOCUMENT.search(raw) and not _CARD_LAYOUT.search(raw):

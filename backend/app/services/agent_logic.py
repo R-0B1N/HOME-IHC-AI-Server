@@ -1310,6 +1310,13 @@ def _record_sign_enquiry(session, collected_data, raw_text, images, sign_contact
         session["identified_advert"] = True
     if not photo_turn or explicit_customer_role or earned:
         return
+    # A photographed sign does not change a category the customer already stated
+    # on an earlier turn. A classifier label on this photo turn is not that.
+    prior = str(session.get("_category_before_turn") or "").strip().lower()
+    if prior in {"buyer", "seller", "owner", "landlord", "agent", "broker", "tenant", "renter"}:
+        collected_data["customer_category"] = prior
+        session["current_agent"] = prior.upper() if prior != "renter" else "RENTER"
+        return
     if advert["rental"]:
         collected_data["customer_category"] = "renter"
         session["current_agent"] = "RENTER"
@@ -1335,6 +1342,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     raw_text = actual_text
     session["last_customer_text"] = raw_text
     collected_data = session.setdefault("collected_data", {})
+    session["_category_before_turn"] = str(
+        collected_data.get("customer_category") or ""
+    ).strip().lower()
 
     # Language follows the customer's own words. A CJK vision note must not overwrite it.
     own_words = strip_vision_artifacts(actual_text)
@@ -1393,36 +1403,15 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         )
 
         if is_asking_for_more_info:
-            cached_prop = session.get("interested_property")
-            llm_kwargs = dict(kwargs)
-            llm_kwargs["customer_language"] = customer_lang
-            if images:
-                llm_kwargs["images"] = images[:1]
-            concierge_analysis = generate_conversational_response(
-                text=raw_text,
-                cached_property=cached_prop,
-                available_properties=[],
-                hybrid_properties=[],
-                memory_context=session.get("requirements_profile") or {},
-                conversation_history=conversation_history,
-                collected_data=dict(collected_data),
-                customer_name=current_user_name,
-                is_seller=(locked_role_lower in ["seller", "owner"]),
-                **llm_kwargs
-            )
-            concierge_resp = concierge_analysis.get("response") or ""
-            # Re-enforce lock on category, state, and handover flag
-            collected_data["customer_category"] = locked_role_lower
-            session["current_agent"] = str(locked_intent).strip().upper()
-            session["state"] = "HANDED_OVER"
-            session["handover"] = False
+            # After handover the bot does not continue qualification. A question
+            # gets the signed handover line until staff resume the chat.
             return {
-                "response": concierge_resp,
+                "response": "The assigned agent will contact you as soon as possible.",
                 "handover": False,
                 "promises_handover": False,
                 "post_handover_concierge": True,
                 "images_to_send": [],
-                "updated_session": session
+                "updated_session": session,
             }
         else:
             name_suffix = f", {current_user_name}" if current_user_name else ""
@@ -1570,7 +1559,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # Step 1 / 2 Category Selection Detection
     explicit_category = None
     if re.search(r'^(?:1|1\.|1\)|🙋?\s*(?:personal\s+buyer|buyer|pembeli|买家|个人买家))$', raw_lower) or any(
-        phrase in raw_lower for phrase in ["personal buyer", "pembeli peribadi", "个人买家", "我是买家", "i am a buyer", "i am buyer"]
+        phrase in raw_lower for phrase in ["personal buyer", "pembeli peribadi", "个人买家", "我是买家", "i am a buyer", "i'm a buyer", "i am buyer"]
     ):
         explicit_category = "buyer"
     elif re.search(r'^(?:2|2\.|2\)|🤝?\s*(?:property\s+agent|agent|broker|ejen|中介|房产经纪))$', raw_lower) or any(
@@ -1745,7 +1734,16 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         existing_category = str(collected_data.get("customer_category") or "").lower()
         existing_agent = str(session.get("current_agent") or "").upper()
         keep_renter = existing_category in {"renter", "tenant"} or existing_agent == "RENTER"
-        if keep_renter and not is_explicit_buy(own_words):
+        keep_landlord = existing_category == "landlord" or existing_agent == "LANDLORD"
+        keep_agent = existing_category in {"agent", "broker"} or existing_agent in {"AGENT", "BROKER"}
+        if keep_landlord and not is_explicit_buy(own_words):
+            collected_data["customer_category"] = "landlord"
+            session["current_agent"] = "LANDLORD"
+            session.setdefault("landlord_track", {})["status"] = "active"
+        elif keep_agent and not is_explicit_buy(own_words):
+            collected_data["customer_category"] = "agent"
+            session["current_agent"] = "AGENT"
+        elif keep_renter and not is_explicit_buy(own_words):
             collected_data["customer_category"] = "renter"
             session["current_agent"] = "RENTER"
             session.setdefault("renter_track", {})["status"] = "active"
@@ -2274,6 +2272,29 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         reply_was_swapped_to_photo_ack,
     )
 
+    if business_card_turn:
+        lowered_reply = (response_text or "").lower()
+        if (
+            not response_text
+            or "advertisement" in lowered_reply
+            or "rental ad" in lowered_reply
+            or "this listing" in lowered_reply
+        ):
+            response_text = (
+                "Thanks, I can see the business card. "
+                "I have noted the contact details."
+            )
+        this_turn_photo_no_match = False
+        handover = False
+        handover_reason = None
+    if re.search(r"begin marketing|start marketing|market this unit", response_text or "", re.IGNORECASE):
+        response_text = re.sub(
+            r"[^.!?]*\b(?:begin marketing|start marketing|market this unit)[^.!?]*[.!?]?",
+            "",
+            response_text,
+            flags=re.IGNORECASE,
+        ).strip() or "Thank you. I have noted those details."
+
     turn_has_image = _turn_has_photo(actual_text, images)
     handover_backed = bool(this_turn_photo_no_match or handover)
     response_text = guard_unbacked_photo_promise(
@@ -2521,9 +2542,12 @@ def visible_photo_text(source_text: str) -> str:
     if not match:
         return ""
     body = re.sub(r"\s+", " ", match.group(1)).strip()
-    framing = "The customer is asking about this advertisement"
-    if framing in body:
-        body = body.split(framing)[0].strip(" .;")
+    for framing in (
+        "The customer is asking about this advertisement",
+        "This is a business card, not a property advertisement",
+    ):
+        if framing in body:
+            body = body.split(framing)[0].strip(" .;")
     return body.strip()
 
 
