@@ -2006,6 +2006,15 @@ class ConversationQueueProcessor:
             except Exception:
                 live_session = {}
             response_text = sanitize_customer_reply(response_text, live_session)
+            if not str(response_text or "").strip():
+                response_text = "Thanks, I have noted that. How can I help you with the property?"
+                logger.error("empty customer reply replaced with a deterministic fallback conv=%s", conversation_id)
+                try:
+                    from app.services.chatwoot import _simulator_capture
+
+                    _simulator_capture("empty_reply_fallback", conversation_id=conversation_id)
+                except Exception:
+                    pass
             send_message(conversation_id, response_text)
             self._reply_claimed = True
         except Exception as me:
@@ -2499,10 +2508,15 @@ class ConversationQueueProcessor:
             or (handover_result or {}).get("reason") == "photo_no_match"
             or agent_result.get("handover_reason") == "photo_no_match"
         )
-        if (handover_initiated or session.pop("public_handover_line", False)) and not photo_handover_turn:
+        just_handed_over = bool(handover_initiated or session.pop("public_handover_line", False))
+        if just_handed_over and not photo_handover_turn and not session.get("post_handover_concierge"):
             from app.services.agent_logic import signed_customer_line
 
             response_text = signed_customer_line(session.get("language") or "en")
+        try:
+            SessionManager.save_session(phone_number, session)
+        except Exception:
+            pass
 
         from app.services.photo_quality import apply_style_contract, guard_unbacked_photo_promise
 

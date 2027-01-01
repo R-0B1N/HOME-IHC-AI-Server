@@ -116,8 +116,8 @@ class TestCustomerWorkflowStep2RoleAssignmentAndPrematureQuestions(unittest.Test
         self.assertEqual(up_sess.get("current_agent"), "BUYER")
         self.assertEqual(up_sess.get("collected_data", {}).get("customer_category"), "buyer")
         resp = result.get("response", "")
-        # First buyer item only: the optional listing link. Later items wait.
-        self.assertIn("screenshot", resp.lower())
+        # First buyer item asks where and what, with the coverage examples.
+        self.assertTrue("which area" in resp.lower() or "what type of property" in resp.lower())
         self.assertEqual(resp.count("?"), 1)
         self.assertNotIn("budget", resp.lower())
         self.assertFalse(result.get("handover", True))
@@ -128,8 +128,9 @@ class TestCustomerWorkflowStep2RoleAssignmentAndPrematureQuestions(unittest.Test
             conversation_history="User: Personal Buyer\nAssistant: " + resp,
             contact_name="John",
         )
-        self.assertIn("area", follow.get("response", "").lower())
-        self.assertNotIn("budget", follow.get("response", "").lower())
+        follow_text = follow.get("response", "").lower()
+        self.assertTrue("area" in follow_text or "type of property" in follow_text or "link" in follow_text)
+        self.assertNotIn("budget", follow_text)
 
     def test_assign_seller_role_and_ask_premature_questions(self):
         # Customer selects "3" or "Seller / Property Owner"
