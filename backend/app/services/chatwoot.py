@@ -328,11 +328,33 @@ def resolve_whatsapp_phone_number_id(inbox_id: int, override_phone_number_id: st
     return api_key, str(phone_number_id)
 
 
+_PUBLIC_REPLY_CONTEXT = {"session": None, "turn_text": ""}
+
+
+def bind_public_reply_context(session, turn_text: str = "") -> None:
+    """Remember the session the next public customer message belongs to."""
+    _PUBLIC_REPLY_CONTEXT["session"] = session if isinstance(session, dict) else {}
+    _PUBLIC_REPLY_CONTEXT["turn_text"] = turn_text or ""
+
+
+def _finalize_outgoing_customer_text(content) -> str:
+    """Every public customer message passes the final send check."""
+    from app.services.conversation_processor import finalize_customer_reply
+
+    session = _PUBLIC_REPLY_CONTEXT.get("session")
+    turn_text = _PUBLIC_REPLY_CONTEXT.get("turn_text") or ""
+    finalized = finalize_customer_reply(content, session if isinstance(session, dict) else {}, turn_text=turn_text)
+    if not str(finalized or "").strip():
+        finalized = finalize_customer_reply("", session if isinstance(session, dict) else {}, turn_text=turn_text)
+    return str(finalized or "").strip()
+
+
 def send_message(conversation_id: int, content: str):
     """
     Sends a message back to the Chatwoot conversation.
     In staging, guards against dispatching public messages to production inboxes.
     """
+    content = _finalize_outgoing_customer_text(content)
     captured = _simulator_capture("customer_message", conversation_id=conversation_id, content=content)
     if captured:
         return captured
@@ -432,6 +454,8 @@ def send_message_with_attachment(conversation_id: int, content: str, file_name: 
     if not is_private and is_outbound_blocked(conversation_id):
         logger.info("outbound blocked; public attachment not posted conversation_id=%s", conversation_id)
         return {"skipped": "outbound_blocked"}
+    if not is_private:
+        content = _finalize_outgoing_customer_text(content)
     data = {
         "content": content,
         "message_type": "outgoing",

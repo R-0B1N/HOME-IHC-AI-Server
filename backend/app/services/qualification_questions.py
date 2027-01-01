@@ -730,6 +730,11 @@ def qualification_turn(
             return None
     if session.get("qualification_done"):
         return None
+    size_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:acres?|ekar|英亩)", str(turn_text or ""), re.IGNORECASE)
+    if size_match:
+        answers = collected.setdefault("tenant_answers", {})
+        answers.setdefault("land_size", f"{size_match.group(1)} acres")
+        collected["land_size"] = answers["land_size"]
     agri_blob = " ".join(
         str(part or "")
         for part in (
