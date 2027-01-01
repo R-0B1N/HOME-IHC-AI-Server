@@ -2368,18 +2368,7 @@ class ConversationQueueProcessor:
             self._reply_claimed = True
         except Exception as me:
             logger.error(f"Failed to send response message to conv {conversation_id}: {me}")
-            try:
-                live_session = SessionManager.get_session(phone_number) or {}
-            except Exception:
-                live_session = {}
-            try:
-                send_message(
-                    conversation_id,
-                    finalize_customer_reply("", live_session, turn_text=getattr(self, "_turn_text", "") or ""),
-                )
-                self._reply_claimed = True
-            except Exception:
-                self._release_public_reply()
+            self._release_public_reply()
 
         # 3. Viewing Form Dispatch
         if agent_result.get("schedule_viewing") and customer:
