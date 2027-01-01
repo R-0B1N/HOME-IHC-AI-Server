@@ -141,7 +141,9 @@ _EXPLICIT_LANDLORD = re.compile(
 )
 
 _LANDLORD_RENT = re.compile(
-    r"(?:expected rent|rent(?:al)? (?:is|of)|sewa sebulan|每月租金|预期租金)",
+    r"(?:expected rent|rent(?:al)? (?:is|of)|sewa sebulan|每月租金|预期租金"
+    r"|asking\s+(?:rm|myr)?\s*[\d.,]+"
+    r"|(?:rm|myr)\s*[\d.,]+\s*(?:a|per)\s*month)",
     re.IGNORECASE,
 )
 
@@ -150,6 +152,8 @@ _EXPLICIT_RENTER = re.compile(
     r"\bi (?:want|wish|would like|wanna) to rent\b"
     r"|\bi(?:'m| am) (?:looking to )?rent(?:ing)?\b"
     r"|\bwant to rent\b"
+    r"|\blooking for .{0,40} to rent\b"
+    r"|\bto rent\b"
     r"|\bnak sewa\b"
     r"|\bsaya (?:nak |hendak )?sewa\b"
     r"|想租"
@@ -372,7 +376,19 @@ def own_buyer_budget(text: str) -> Optional[str]:
     """The customer's own buy budget. An asked listing price is not this."""
     if is_listing_question(text) and not _has_own_budget_anchor(text):
         return None
-    return _first_money(text, _OWN_BUDGET, _BARE_OWN_BUDGET)
+    found = _first_money(text, _OWN_BUDGET, _BARE_OWN_BUDGET)
+    if found:
+        return found
+    raw = _clean(text)
+    # A short answer to the budget question: "Around RM 800k".
+    bare = re.search(
+        r"\b(?:around|about|approximately)?\s*(?:rm|myr)\s*[\d.,]+\s*k?\b",
+        raw,
+        re.IGNORECASE,
+    )
+    if bare and len(raw.split()) <= 6 and not is_listing_question(raw):
+        return bare.group(0).strip()
+    return None
 
 
 def own_rent_budget(text: str) -> Optional[str]:
@@ -474,6 +490,9 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
     assessment = assess_turn(text, document_extract)
     earned = seller_is_earned(session, collected)
     role = assessment["role"]
+    held = str(collected.get("customer_category") or session.get("current_agent") or "").strip().lower()
+    if role in {"none", ""} and held in {"agent", "broker", "landlord", "tenant", "renter"}:
+        role = "tenant" if held in {"tenant", "renter"} else held
 
     if assessment["towns"]:
         joined = " and ".join(assessment["towns"])

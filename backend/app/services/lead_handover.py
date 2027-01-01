@@ -302,6 +302,14 @@ class AgentSpecializationScorer:
             matched = False
             if (lead_property_type and ptype_clean in lead_property_type.lower()) or (ptype_clean in searchable_text):
                 matched = True
+            elif ptype_clean == "residential" and any(
+                k in searchable_text
+                for k in (
+                    "house", "home", "terrace", "storey", "story", "bungalow",
+                    "apartment", "condo", "residential", "semi-d", "semi d",
+                )
+            ):
+                matched = True
             elif ptype_clean == "land / agriculture" and (
                 any(k in searchable_text for k in ["agriculture", "tanah", "kebun", "ladang", "pertanian"])
                 or ("land" in searchable_text and "durian" not in searchable_text)
