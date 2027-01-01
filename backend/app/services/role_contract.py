@@ -212,8 +212,9 @@ _OWN_RENT_BUDGET = re.compile(
 )
 
 _MONEY = re.compile(
-    r"(?:rm|myr)\s*\d[\d,.]*(?:\s*(?:k|juta|million|mil))?"
-    r"|\d[\d,.]*(?:\s*(?:k|juta|million|mil))",
+    r"(?:rm|myr)\s*\d[\d,.]*(?:\s*(?:k|juta|million|mil|ribu|万))?"
+    r"|\d[\d,.]*(?:\s*(?:k|juta|million|mil|ribu|万))"
+    r"|\d[\d,.]*\s*万",
     re.IGNORECASE,
 )
 
@@ -378,17 +379,40 @@ def own_buyer_budget(text: str) -> Optional[str]:
         return None
     found = _first_money(text, _OWN_BUDGET, _BARE_OWN_BUDGET)
     if found:
-        return found
+        return _normalize_budget(found)
     raw = _clean(text)
     # A short answer to the budget question: "Around RM 800k".
     bare = re.search(
-        r"\b(?:around|about|approximately)?\s*(?:rm|myr)\s*[\d.,]+\s*k?\b",
+        r"\b(?:around|about|approximately)?\s*(?:rm|myr)\s*[\d.,]+\s*(?:k|ribu)?\b"
+        r"|\b\d[\d.,]*\s*(?:k|ribu|万)\b"
+        r"|\d+\s*万",
         raw,
         re.IGNORECASE,
     )
-    if bare and len(raw.split()) <= 6 and not is_listing_question(raw):
-        return bare.group(0).strip()
+    if bare and len(raw.split()) <= 8 and not is_listing_question(raw):
+        return _normalize_budget(bare.group(0))
     return None
+
+
+def _normalize_budget(raw: str) -> str:
+    """Turn 500k, 500 ribu, and 50万 into a full ringgit amount."""
+    text = (raw or "").strip()
+    match = re.search(r"(\d[\d,.]*)\s*(k|ribu|万)?", text, re.IGNORECASE)
+    if not match:
+        return text
+    number = match.group(1).replace(",", "")
+    try:
+        amount = float(number)
+    except ValueError:
+        return text
+    unit = (match.group(2) or "").lower()
+    if unit in {"k", "ribu"}:
+        amount *= 1000
+    elif unit == "万":
+        amount *= 10000
+    if amount >= 1000 and amount == int(amount):
+        return f"RM{int(amount):,}"
+    return text
 
 
 def own_rent_budget(text: str) -> Optional[str]:
@@ -536,7 +560,7 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
         if not earned:
             _clear_unearned_seller(session, collected)
     elif role == "renter":
-        collected["customer_category"] = "renter"
+        collected["customer_category"] = "tenant"
         session.setdefault("renter_track", {})["status"] = "active"
         session["current_agent"] = "RENTER"
         if not earned:
@@ -544,7 +568,7 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
     elif role == "ambiguous":
         existing = str(collected.get("customer_category") or "").lower()
         if existing in {"renter", "tenant"} and not is_explicit_buy(text):
-            collected["customer_category"] = "renter"
+            collected["customer_category"] = "tenant"
             session["current_agent"] = "RENTER"
         elif not earned:
             collected["customer_category"] = "ambiguous"
@@ -553,7 +577,7 @@ def apply_role_evidence(session: dict, collected: dict, text: str, document_extr
     elif role == "none" and not earned:
         existing = str(collected.get("customer_category") or "").lower()
         if existing in {"renter", "tenant"}:
-            collected["customer_category"] = "renter"
+            collected["customer_category"] = "tenant"
             session["current_agent"] = "RENTER"
         elif existing in {"seller", "owner"}:
             _clear_unearned_seller(session, collected)
@@ -660,6 +684,8 @@ def hot_lead_qualified(role: str, collected: dict, text: str = "") -> bool:
             or own_landlord_rent(text)
         )
     if role_clean == "buyer":
+        # Nick, 1 Jan 2027: keep this rule. A buyer hands over once town,
+        # property type, and their own budget are known. Budget alone does not.
         return bool(collected.get("buyer_budget_grounded") or own_buyer_budget(text))
     if role_clean in {"renter", "tenant"}:
         if collected.get("tenant_intake_handed_over"):

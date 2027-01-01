@@ -105,7 +105,7 @@ class PhotoNoMatchTests(unittest.TestCase):
         self.assertIn("thanks for the image", reply.lower())
         self.assertNotIn("home ihc line", reply.lower())
         category = result["updated_session"]["collected_data"].get("customer_category")
-        self.assertEqual(category, "renter")
+        self.assertEqual(category, "tenant")
         self.assertEqual(public_intent_label(category), "tenant")
 
     def test_execute_keeps_tenant_and_does_not_force_hot(self):
@@ -174,7 +174,7 @@ class PhotoNoMatchTests(unittest.TestCase):
             generate={"response": "I will check that for you.", "intent": "buyer", "extracted_data": {}},
         )
         category = second["updated_session"]["collected_data"].get("customer_category")
-        self.assertEqual(category, "renter")
+        self.assertEqual(category, "tenant")
         self.assertEqual(public_intent_label(category), "tenant")
         self.assertNotEqual(second["updated_session"].get("current_agent"), "BUYER")
 

@@ -434,6 +434,156 @@ class QaRerunRegressionTests(unittest.TestCase):
         self.assertIn("English", reply)
         self.assertIn("assigned agent will contact you", reply.lower())
 
+    def test_live_handover_reply_hides_the_assignee_and_asks_nothing(self):
+        seller = self._run_live(
+            [
+                {"role": "customer", "text": "Hi saya QA"},
+                {"role": "customer", "text": "Can help to selle my father's house at bentong ?"},
+                {"role": "customer", "text": (
+                    "Location: No 1, Lorong QA. Taman Bentong Makmur. Bentong, Pahang.\n\n"
+                    "Property type: Double storey house.\n\nLand size:\n\nBuilt-up size: -\n\n"
+                    "Bedrooms: 4 rooms, 2 storerooms.\n\nBathrooms: 4 bathrooms.\n\n"
+                    "Selling price: Estimated RM600,000 (open to market valuation)."
+                )},
+            ],
+            intent="seller_intake",
+            reply="Could you please provide the land size and the type of land title for this house?",
+        )
+        handover_reply = seller["turns"][2].get("reply") or ""
+        self.assertTrue(seller["turns"][2]["handover"]["fired"])
+        self.assertEqual(handover_reply, "The assigned agent will contact you as soon as possible.")
+        self.assertNotIn("land size", handover_reply.lower())
+
+        tenant = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, looking for a house to rent in Bentong"},
+                {"role": "customer", "text": "Residential, for my family"},
+                {"role": "customer", "text": "For myself, personal name"},
+                {"role": "customer", "text": "Name is QA Tenant, Malaysian, engineer"},
+                {"role": "customer", "text": "Move in January, 1 year, 4 pax"},
+                {"role": "customer", "text": "Budget RM1,500 per month"},
+                {"role": "customer", "text": "Double storey house, partially furnished, for own use, moving in January"},
+            ],
+            intent="buyer_search",
+        )
+        last = tenant["turns"][6]
+        reply = last.get("reply") or ""
+        self.assertTrue(last["handover"]["fired"])
+        self.assertEqual(reply.lower().count("assigned agent will contact you"), 1)
+        assignee = str(last["handover"].get("assignee") or "")
+        if assignee:
+            self.assertNotIn(assignee.lower(), reply.lower())
+        self.assertNotRegex(reply, r"\d{4,}")
+        background = tenant["turns"][2]["lead_fields"].get("background") or {}
+        self.assertNotEqual(background.get("employer"), "For myself, personal name")
+        self.assertEqual(tenant["turns"][2]["lead_fields"].get("entity"), "For myself, personal name")
+
+    def test_live_s09_ribu_budget_is_stored_in_full(self):
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi saya Ali"},
+                {"role": "customer", "text": "Saya nak beli tanah di Bentong, boleh bagi info?"},
+                {"role": "customer", "text": "Bajet dalam RM500 ribu"},
+            ],
+            intent="buyer_search",
+        )
+        self.assertEqual(report["turns"][2]["lead_fields"]["budget"], "RM500,000")
+
+    def test_live_s08_photo_offer_is_accepted_without_another_question(self):
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, I'm a buyer"},
+                {"role": "customer", "text": "Can I send you a photo?"},
+            ],
+            intent="general",
+        )
+        reply = report["turns"][1].get("reply") or ""
+        self.assertIn("please send the photo", reply.lower())
+        self.assertNotIn("?", reply)
+
+    def test_live_s04_asks_expected_rent_then_hands_over_with_the_signed_line(self):
+        def intent(prompt="", **_kwargs):
+            text = (prompt or "").lower()
+            if "rent out" in text or "commercial" in text or "asking rm" in text or "registered owner" in text:
+                return "seller_intake"
+            return "general"
+
+        report = self._run_live(
+            [
+                {"role": "customer", "text": "Hi, I have a shoplot in Bentong I want to rent out"},
+                {"role": "customer", "text": "Commercial, Bentong town"},
+                {"role": "customer", "text": "QA Landlord"},
+                {"role": "customer", "text": "Yes I am the registered owner"},
+                {"role": "customer", "text": "1,600 sq ft ground floor, asking RM2,500 a month, available from February"},
+            ],
+            intent=intent,
+            reply="Would you like to discuss the current market rental rates or potential sale trends?",
+        )
+        rent_ask = (report["turns"][3].get("reply") or "").lower()
+        self.assertIn("rent", rent_ask)
+        self.assertNotIn("sale trends", rent_ask)
+        last = report["turns"][4]
+        self.assertTrue(last["handover"]["fired"])
+        self.assertEqual(last.get("reply"), "The assigned agent will contact you as soon as possible.")
+        self.assertNotIn("potential tenants", (last.get("reply") or "").lower())
+
+    def test_live_s06_anywhere_is_any_and_category_stays_tenant(self):
+        text = (
+            "Hi, good day.\n\nWe are currently sourcing agricultural / plantation land for a serious long-term leasing requirement.\n\n"
+            "Our requirements are:\n\n- Land size: Approximately 300 acres (preferably one contiguous parcel).\n"
+            "- Location: Anywhere in Malaysia.\n- Land category: Agricultural.\n- Rental: Negotiable."
+        )
+        report = self._run_live(
+            [
+                {"role": "customer", "text": text},
+                {"role": "customer", "text": "", "images": 1, "vision_text": "Business card: fictitious lessee company"},
+            ],
+            intent="buyer_search",
+        )
+        self.assertEqual(report["turns"][0]["lead_fields"]["location"], "any")
+        self.assertEqual(report["turns"][1]["lead_fields"]["category"], "tenant")
+        self.assertIn("tenant", report["turns"][1]["labels"])
+
+    def test_live_post_handover_simple_and_complicated_questions(self):
+        cases = [
+            ("en", "Hi, I want to talk to a real person please", "What are your office hours?", "Monday to Friday", "Can you negotiate the price?"),
+            ("ms", "Hi, I want to talk to a real person please", "Pejabat buka pukul berapa?", "Isnin hingga Jumaat", "Boleh runding harga?"),
+        ]
+        for _lang, opener, simple, expect, complicated in cases:
+            report = self._run_live(
+                [
+                    {"role": "customer", "text": opener},
+                    {"role": "customer", "text": simple},
+                    {"role": "customer", "text": complicated},
+                ],
+                intent="general",
+            )
+            self.assertTrue(report["turns"][0]["handover"]["fired"])
+            simple_reply = report["turns"][1].get("reply") or ""
+            hard_reply = report["turns"][2].get("reply") or ""
+            self.assertIn(expect, simple_reply)
+            self.assertNotIn("assigned agent", simple_reply.lower())
+            self.assertEqual(hard_reply, "The assigned agent will contact you as soon as possible.")
+            self.assertNotRegex(simple_reply + hard_reply, r"\d{4,}")
+
+    def test_buyer_handover_still_needs_town_type_and_budget(self):
+        # Pinned: Nick kept this rule on 1 Jan 2027. Do not hand over on budget alone.
+        self.assertFalse(hot_lead_qualified("buyer", {"buyer_budget_grounded": True}, "Around RM 800k"))
+        self.assertFalse(
+            hot_lead_qualified(
+                "buyer",
+                {"location": "Bentong", "property_type": "Land"},
+                "Saya nak beli tanah di Bentong",
+            )
+        )
+        self.assertTrue(
+            hot_lead_qualified(
+                "buyer",
+                {"location": "Bentong", "property_type": "Land", "buyer_budget_grounded": True},
+                "Around RM 800k",
+            )
+        )
+
     def test_viewing_reply_does_not_confirm_a_slot(self):
         from app.services import agent_logic
 

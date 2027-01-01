@@ -244,7 +244,7 @@ class SignReplyAndPhotoTests(unittest.TestCase):
         self.assertEqual(result["images_to_send"], [])
         self.assertEqual(
             result["updated_session"]["collected_data"].get("customer_category"),
-            "renter",
+            "tenant",
         )
 
     def test_guard_rewrites_a_reply_that_quotes_our_line(self):

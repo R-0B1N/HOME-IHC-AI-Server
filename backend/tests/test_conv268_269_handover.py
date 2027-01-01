@@ -143,7 +143,7 @@ class Conv268BudgetQualification(unittest.TestCase):
     def test_missing_budget_and_listing_prices_do_not_qualify(self):
         no_budget = self._persona("I want to rent the shop in Bentong.")
         no_budget_data = no_budget["updated_session"]["collected_data"]
-        self.assertEqual(no_budget_data.get("customer_category"), "renter")
+        self.assertEqual(no_budget_data.get("customer_category"), "tenant")
         self.assertFalse(no_budget_data.get("rent_budget_grounded"))
         self.assertNotEqual(no_budget.get("handover_reason"), "qualified")
 

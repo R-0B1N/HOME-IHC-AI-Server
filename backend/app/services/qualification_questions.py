@@ -118,8 +118,8 @@ def _landlord_steps() -> List[dict]:
     steps = _seller_steps()
     for step in steps:
         if step["key"] == "asking_price":
-            step["met"] = lambda c: _filled(c, "rent_budget", "expected_rental", "asking_price") or bool(
-                c.get("rent_budget_grounded")
+            step["met"] = lambda c: _filled(c, "expected_rent", "expected_rental", "rent_budget") or bool(
+                c.get("expected_rent_grounded") or c.get("rent_budget_grounded")
             )
             step["en"] = "What rent do you expect per month?"
             step["ms"] = "Berapakah sewa sebulan yang anda jangkakan?"
@@ -386,7 +386,6 @@ def _absorb_tenant_fields(collected: dict, text: str) -> None:
         _mark("confirm_property")
     if "personal name" in low or low == "personal":
         _mark("tenancy_entity")
-        _mark("employer")
     if "company name" in low or "under a company" in low:
         _mark("tenancy_entity")
     if "malaysian" in low or "nationality" in low:
@@ -419,6 +418,20 @@ def _absorb_tenant_fields(collected: dict, text: str) -> None:
         _mark("residence_type")
     if low.startswith("name is ") or "name is " in low:
         _mark("full_name")
+
+
+def _remember_landlord_answer(collected: dict, text: str) -> None:
+    raw = " ".join(str(text or "").split())
+    low = raw.lower()
+    if any(phrase in low for phrase in ("registered owner", "i am the owner", "i'm the owner", "property owner")):
+        collected["ownership_status"] = "owner"
+    from app.services.role_contract import own_landlord_rent
+
+    rent = own_landlord_rent(raw)
+    if rent:
+        collected["expected_rent"] = rent
+        collected["expected_rent_grounded"] = True
+        collected["expected_rental"] = rent
 
 
 def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str) -> None:
@@ -477,9 +490,23 @@ def next_qualification_question(
     collected = collected if isinstance(collected, dict) else {}
     if advance:
         _remember_tenant_answer(collected, last_key, answer)
-        if (role or "").strip().lower() in {"tenant", "renter"}:
+        role_now = (role or "").strip().lower()
+        if role_now in {"tenant", "renter"}:
             _absorb_tenant_fields(collected, answer)
-        _note_unanswered(collected, last_key)
+        if role_now == "landlord":
+            _remember_landlord_answer(collected, answer)
+            # A landlord answer that does not fill the asked field is asked again.
+            # Expected rent stays open until a monthly amount is stored.
+            if last_key == "owner_role" and not _filled(collected, "ownership_status"):
+                pass
+            elif last_key == "asking_price" and not (
+                _filled(collected, "expected_rent", "expected_rental") or collected.get("expected_rent_grounded")
+            ):
+                pass
+            else:
+                _note_unanswered(collected, last_key)
+        else:
+            _note_unanswered(collected, last_key)
     skipped = set(collected.get("qualification_skipped") or [])
     for step in _steps_for(role, collected):
         if step["key"] in skipped:
@@ -536,7 +563,7 @@ def qualification_turn(
         session["qualification_done"] = True
         return None
     starting = (
-        bool(explicit_category) or role == "tenant"
+        bool(explicit_category) or role in {"tenant", "landlord"}
     ) and not session.get("qualification_active")
     if not session.get("qualification_active") and not starting:
         return None
