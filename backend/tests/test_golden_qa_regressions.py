@@ -572,6 +572,7 @@ class GoldenQaRegressionTests(unittest.TestCase):
             zh = chinese["turns"][1].get("reply") or ""
             self.assertIn("9", zh)
             self.assertIn("RM900,000", zh)
+            self.assertIn("文冬", zh)
             self.assertNotIn("9-acre rubber land", zh)
             self.assertIn("预算", zh)
             self.assertEqual(zh.count("?") + zh.count("？"), 1)

@@ -961,6 +961,116 @@ def _rank_listings(listings: list, crop: str) -> list:
     return matched or ranked
 
 
+_SUBTYPE_MS = (
+    ("durian orchard", "Tanah Dusun Durian"),
+    ("durian land", "Tanah Durian"),
+    ("highland agricultural land", "Tanah Pertanian Tanah Tinggi"),
+    ("highland", "Tanah Tinggi"),
+    ("agricultural land", "Tanah Pertanian"),
+    ("development land", "Tanah Pembangunan"),
+    ("residential land", "Tanah Kediaman"),
+    ("commercial land", "Tanah Komersial"),
+    ("industrial land", "Tanah Perindustrian"),
+    ("rubber land", "Tanah Getah"),
+    ("terrace house", "Rumah Teres"),
+    ("semi-d house", "Rumah Berkembar"),
+    ("semi d", "Rumah Berkembar"),
+    ("warehouse", "Gudang"),
+    ("factory", "Kilang"),
+    ("shop", "Kedai"),
+    ("residential", "Kediaman"),
+    ("commercial", "Komersial"),
+    ("industrial", "Perindustrian"),
+    ("agricultural", "Tanah Pertanian"),
+)
+_SUBTYPE_ZH = (
+    ("durian orchard", "榴莲园地"),
+    ("durian land", "榴莲地"),
+    ("highland agricultural land", "高地农业地"),
+    ("highland", "高地"),
+    ("agricultural land", "农业地"),
+    ("development land", "发展地"),
+    ("residential land", "住宅地"),
+    ("commercial land", "商业地"),
+    ("industrial land", "工业地"),
+    ("rubber land", "橡胶地"),
+    ("terrace house", "排屋"),
+    ("semi-d house", "半独立式洋房"),
+    ("semi d", "半独立式洋房"),
+    ("warehouse", "仓库"),
+    ("factory", "工厂"),
+    ("shop", "店屋"),
+    ("residential", "住宅"),
+    ("commercial", "商业"),
+    ("industrial", "工业"),
+    ("agricultural", "农业地"),
+)
+_ZH_TOWNS = {
+    "bentong": "文冬",
+    "karak": "加叻",
+    "raub": "劳勿",
+    "kuala lumpur": "吉隆坡",
+    "temerloh": "淡马鲁",
+    "mentakab": "文德甲",
+    "kuantan": "关丹",
+}
+
+
+def _generic_subtype(item: dict, language: str) -> str:
+    blob = " ".join(
+        str(part or "")
+        for part in (
+            item.get("property_type_sub"),
+            item.get("property_type"),
+            item.get("property_category"),
+            item.get("title"),
+        )
+    ).lower()
+    if language == "ms":
+        if any(word in blob for word in ("durian", "orchard")):
+            return "Tanah Dusun Durian"
+        if any(word in blob for word in ("agricultur", "land", "tanah")):
+            return "Tanah Pertanian"
+        if any(word in blob for word in ("residential", "house", "rumah")):
+            return "Kediaman"
+        if any(word in blob for word in ("commercial", "shop")):
+            return "Komersial"
+        if any(word in blob for word in ("industrial", "factory", "warehouse")):
+            return "Perindustrian"
+        return "Hartanah"
+    if any(word in blob for word in ("durian", "orchard", "榴莲")):
+        return "榴莲园地"
+    if any(word in blob for word in ("agricultur", "land", "农业", "地")):
+        return "农业地"
+    if any(word in blob for word in ("residential", "house", "住宅")):
+        return "住宅"
+    if any(word in blob for word in ("commercial", "shop", "商业")):
+        return "商业"
+    if any(word in blob for word in ("industrial", "factory", "工业")):
+        return "工业"
+    return "房产"
+
+
+def _localized_subtype(item: dict, language: str) -> str:
+    raw = str(item.get("property_type_sub") or "").strip()
+    table = _SUBTYPE_MS if language == "ms" else _SUBTYPE_ZH if language == "zh" else ()
+    mapped = raw
+    low = raw.lower()
+    for needle, label in table:
+        if needle in low:
+            mapped = label
+            break
+    if language in {"ms", "zh"} and (not raw or mapped == raw):
+        return _generic_subtype(item, language)
+    if language == "zh" and re.search(r"[A-Za-z]", mapped or ""):
+        return _generic_subtype(item, language)
+    return mapped or raw
+
+
+def _zh_town(town: str) -> str:
+    return _ZH_TOWNS.get(str(town or "").strip().lower(), town)
+
+
 def _listing_line(item: dict, language: str, town: str) -> str:
     title = str(item.get("title") or "").strip()
     acres = item.get("land_area_acres")
@@ -969,9 +1079,8 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     price = item.get("asking_price_myr")
     if price is None:
         price = item.get("price")
-    kind = str(item.get("property_type_sub") or "").strip()
-    kind_ms = kind.replace("Rubber land", "tanah getah").replace("Durian Land", "tanah durian").replace("Development Land", "tanah pembangunan")
-    kind_zh = kind.replace("Rubber land", "橡胶地").replace("Durian Land", "榴莲地").replace("Development Land", "发展地")
+    kind_ms = _localized_subtype(item, "ms")
+    kind_zh = _localized_subtype(item, "zh")
     acre_bit = ""
     if acres not in (None, ""):
         acre_bit = f"{float(acres):g}"
@@ -986,7 +1095,7 @@ def _listing_line(item: dict, language: str, town: str) -> str:
         return ", ".join(bits)
     if language == "zh":
         bits = [part for part in (
-            f"{town}" if town else "",
+            f"{_zh_town(town)}" if town else "",
             f"{acre_bit}英亩" if acre_bit else "",
             kind_zh or "房产",
             price_bit,
