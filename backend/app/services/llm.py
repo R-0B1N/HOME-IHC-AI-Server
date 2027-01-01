@@ -149,7 +149,11 @@ def _photo_show_note(description: str) -> str:
     return (
         "[Photo shows: "
         f"{description} "
-        "The customer is asking about this advertisement, not offering their own property.]"
+        + (
+            "This is a business card, not a property advertisement.]"
+            if "business card" in description.lower() or "name card" in description.lower() or "kad nama" in description.lower()
+            else "The customer is asking about this advertisement, not offering their own property.]"
+        )
     )
 
 
@@ -372,7 +376,8 @@ def _blank_criteria_value(value) -> bool:
 
 
 _PHOTO_FRAMING = re.compile(
-    r"\s*The customer is asking about this advertisement, not offering their own property\.?\s*",
+    r"\s*(?:The customer is asking about this advertisement, not offering their own property"
+    r"|This is a business card, not a property advertisement)\.?\s*",
     re.IGNORECASE,
 )
 

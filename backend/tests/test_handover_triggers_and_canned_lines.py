@@ -350,10 +350,21 @@ class TenantHandoverTimingTests(unittest.TestCase):
     def test_company_name_is_asked_only_after_a_company_tenancy(self):
         personal_replies, _, _ = self._walk("I want to rent a house in Bentong.")
         self.assertFalse(any("company name should the tenancy" in reply.lower() for reply in personal_replies))
-        replies, handovers, result = self._walk(
-            "I want to rent a house in Bentong.",
-            answer="The tenancy is under a company",
-        )
+        session = {}
+        result = self._turn("I want to rent a house in Bentong.", session)
+        replies = [result.get("response") or ""]
+        handovers = [bool(result.get("handover"))]
+        for _ in range(24):
+            if result.get("handover"):
+                break
+            session = result["updated_session"]
+            asked = (replies[-1] or "").lower()
+            answer = "The tenancy is under a company" if "personal name or a company" in asked else "Noted"
+            if "company name should the tenancy" in asked:
+                answer = "QA Holdings"
+            result = self._turn(answer, session)
+            replies.append(result.get("response") or "")
+            handovers.append(bool(result.get("handover")))
         company_at = next(i for i, reply in enumerate(replies) if "company name should the tenancy" in reply.lower())
         entity_at = next(i for i, reply in enumerate(replies) if "personal name or a company" in reply.lower())
         self.assertLess(entity_at, company_at)

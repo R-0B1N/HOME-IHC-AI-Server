@@ -882,7 +882,10 @@ class TestConversationProcessorAndReportingAttribution(unittest.TestCase):
         self.assertEqual(res_question["updated_session"]["current_agent"], "SELLER")
         self.assertEqual(res_question["updated_session"]["collected_data"]["customer_category"], "seller")
         self.assertEqual(res_question["updated_session"]["state"], "HANDED_OVER")
-        self.assertIn("LPPEH", res_question.get("response", ""))
+        self.assertEqual(
+            res_question.get("response"),
+            "The assigned agent will contact you as soon as possible.",
+        )
 
 
 if __name__ == "__main__":

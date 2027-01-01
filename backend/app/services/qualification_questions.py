@@ -301,7 +301,11 @@ def tenant_intake_complete(collected: Optional[dict]) -> bool:
     collected = collected or {}
     if not _tenant_kind(collected):
         return False
-    return all(step["met"](collected) for step in _tenant_steps(collected))
+    skipped = set(collected.get("qualification_skipped") or [])
+    return all(
+        step["key"] in skipped or step["met"](collected)
+        for step in _tenant_steps(collected)
+    )
 
 
 def _agent_steps() -> List[dict]:
@@ -357,6 +361,57 @@ def _steps_for(role: str, collected: Optional[dict] = None) -> List[dict]:
     return _buyer_steps()
 
 
+def _absorb_tenant_fields(collected: dict, text: str) -> None:
+    """Store fields the customer volunteered, even when they answer a later question."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return
+    low = raw.lower()
+    answers = collected.setdefault("tenant_answers", {})
+
+    def _mark(key: str) -> None:
+        answers.setdefault(key, raw[:200])
+
+    if any(word in low for word in ("bentong", "raub", "temerloh", "mentakab")):
+        _mark("location")
+        if not _filled(collected, "location"):
+            collected["location"] = raw[:80]
+    if any(word in low for word in ("residential", "house", "commercial", "industrial", "land")):
+        _mark("property_type")
+        if not _filled(collected, "property_type"):
+            collected["property_type"] = raw[:80]
+    if "for myself" in low or "for my family" in low or "personal name" in low:
+        _mark("renting_for")
+        _mark("confirm_property")
+    if "personal name" in low or low == "personal":
+        _mark("tenancy_entity")
+        _mark("employer")
+    if "company name" in low or "under a company" in low:
+        _mark("tenancy_entity")
+    if "malaysian" in low or "nationality" in low:
+        _mark("nationality")
+    if any(word in low for word in ("engineer", "occupation", "job title")):
+        _mark("occupation")
+    if "rm" in low and any(ch.isdigit() for ch in low):
+        _mark("monthly_budget")
+        if not _filled(collected, "rent_budget", "budget"):
+            collected["rent_budget"] = raw[:80]
+    if "january" in low or "move in" in low or "moving in" in low:
+        _mark("move_in")
+    if "year" in low or "month" in low and "rm" not in low:
+        _mark("duration")
+    if "pax" in low or "people" in low:
+        _mark("pax")
+    if "furnished" in low:
+        _mark("furnishing")
+    if "own use" in low:
+        _mark("purpose")
+    if "double storey" in low or "storey" in low:
+        _mark("residence_type")
+    if low.startswith("name is ") or "name is " in low:
+        _mark("full_name")
+
+
 def _remember_tenant_answer(collected: dict, last_key: Optional[str], text: str) -> None:
     raw = " ".join(str(text or "").split())
     if not last_key or not raw:
@@ -410,6 +465,8 @@ def next_qualification_question(
     collected = collected if isinstance(collected, dict) else {}
     if advance:
         _remember_tenant_answer(collected, last_key, answer)
+        if (role or "").strip().lower() in {"tenant", "renter"}:
+            _absorb_tenant_fields(collected, answer)
         _note_unanswered(collected, last_key)
     skipped = set(collected.get("qualification_skipped") or [])
     for step in _steps_for(role, collected):

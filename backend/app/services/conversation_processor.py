@@ -2348,6 +2348,8 @@ class ConversationQueueProcessor:
             first_contact=first_contact,
             preserve=bool(photo_turn and turn_has_image),
         )
+        if (response_text or "").startswith("mecard.my/"):
+            response_text = "https://my." + response_text
         from app.services.system_prompts import is_explicit_handover_request
 
         if handover_result and is_explicit_handover_request(turn_text or ""):

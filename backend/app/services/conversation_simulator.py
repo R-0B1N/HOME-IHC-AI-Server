@@ -42,6 +42,7 @@ _HANDOVER_REASONS = {
     "intent_incompatible",
     "assignment_failed",
     "irene_agent",
+    "photo_no_match",
 }
 
 
@@ -373,6 +374,26 @@ def run_scenario(
 
     dispatch_patch = patch.object(LeadHandoverService, "dispatch", _recording_dispatch)
     dispatch_patch.start()
+    from app.services import conversation_processor as processor_module
+
+    original_photo_handover = processor_module.handover_without_specialist
+
+    def _recording_photo_handover(*args, **kwargs):
+        start = len(events)
+        result = original_photo_handover(*args, **kwargs)
+        notes = [
+            item.get("content")
+            for item in events[start:]
+            if item.get("kind") == "private_note" and item.get("content")
+        ]
+        captured = dict(result or {})
+        captured["routing_reason"] = captured.get("routing_reason") or "photo_no_match"
+        captured_handover["result"] = captured
+        captured_handover["note"] = notes[-1] if notes else captured.get("note")
+        return result
+
+    photo_patch = patch.object(processor_module, "handover_without_specialist", _recording_photo_handover)
+    photo_patch.start()
     report_turns = []
     try:
         for turn in (scenario or {}).get("turns") or []:
@@ -518,11 +539,13 @@ def run_scenario(
                 "events": extra_events,
                 "vision_reads": vision_reads,
                 "handover": handover,
+                "lead_fields": _lead_fields(identity["phone"]),
                 "elapsed_ms": elapsed_ms,
             })
     finally:
         if store is not None:
             store.set(f"sim_now:{identity['conversation_id']}", str(clock()))
+        photo_patch.stop()
         dispatch_patch.stop()
         history_patch.stop()
         set_pause_clock(time.time)
@@ -541,6 +564,35 @@ def run_scenario(
     }
     report["markdown"] = _markdown(report)
     return report
+
+
+def _lead_fields(phone: str) -> Dict[str, Any]:
+    """Snapshot of the simulator session after this turn. Does not read customer rows."""
+    try:
+        from app.services.session_manager import SessionManager
+
+        session = SessionManager.get_session(phone) or {}
+    except Exception:
+        session = {}
+    collected = session.get("collected_data") if isinstance(session, dict) else {}
+    if not isinstance(collected, dict):
+        collected = {}
+    answers = collected.get("tenant_answers") if isinstance(collected.get("tenant_answers"), dict) else {}
+    return {
+        "category": collected.get("customer_category") or session.get("current_agent"),
+        "location": collected.get("location") or collected.get("buyer_location"),
+        "property_type": collected.get("property_type") or collected.get("buyer_property_type"),
+        "budget": collected.get("buyer_budget") or collected.get("budget") or collected.get("rent_budget"),
+        "asking_price": collected.get("asking_price"),
+        "expected_rent": collected.get("expected_rent"),
+        "entity": answers.get("tenancy_entity") or answers.get("renting_for"),
+        "background": {
+            key: answers.get(key)
+            for key in ("full_name", "nationality", "occupation", "employer", "move_in", "duration", "pax")
+            if answers.get(key)
+        },
+        "step": session.get("qualification_last_key"),
+    }
 
 
 def _append_transcript(store, conversation_id: int, message: Dict[str, Any]) -> None:
