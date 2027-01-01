@@ -1574,7 +1574,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     ):
         explicit_category = "buyer"
     elif re.search(r'^(?:2|2\.|2\)|🤝?\s*(?:property\s+agent|agent|broker|ejen|中介|房产经纪))$', raw_lower) or any(
-        phrase in raw_lower for phrase in ["property agent", "agent / broker", "ejen hartanah", "我是中介", "我是agent", "co-broke", "cobroke", "are u agent"]
+        phrase in raw_lower for phrase in ["property agent", "agent / broker", "ejen hartanah", "我是中介", "我是agent", "co-broke", "cobroke", "are u agent", "i'm an agent", "i am an agent", "i'm a agent"]
     ):
         explicit_category = "agent"
     elif re.search(r'^(?:3|3\.|3\)|🏡?\s*(?:seller|property\s+owner|owner|penjual|pemilik|卖家|业主))$', raw_lower) or any(
@@ -2141,32 +2141,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     user_books_cached_viewing = bool(cached_prop) and has_viewing_confirmation
 
     if bool(cached_prop) and has_viewing_confirmation:
-        schedule_viewing = True
-        raw_date_hint = llm_analysis.get("viewing_date_text") or raw_text
-        scheduled_viewing_dt = parse_viewing_schedule_datetime(raw_date_hint)
-        formatted_date_str = scheduled_viewing_dt.strftime("%A, %d %B %Y at %I:%M %p")
-        
-        name_str = f" {current_user_name}" if current_user_name else ""
-        prop_title = cached_prop.get('title')
-        if customer_lang == "zh":
-            response_text = (
-                f"太好了{name_str}！😊 我已为您安排了在 {formatted_date_str} 实地参观 {prop_title}。"
-                f"我们正在为您准备官方客户看房确认书（Customer Property Viewing Acknowledgement），以便向业主预约确认。"
-            )
-        elif customer_lang == "ms":
-            response_text = (
-                f"Bagus sekali{name_str}! 😊 Saya telah jadualkan sesi lawatan tapak anda untuk {prop_title} "
-                f"pada {formatted_date_str}. Kami sedang menyediakan borang Pengesahan Lawatan Hartanah Pelanggan rasmi untuk semakan anda."
-            )
-        else:
-            response_text = (
-                f"Wonderful{name_str}! 😊 I have scheduled your onsite viewing for {prop_title} "
-                f"on {formatted_date_str}. I am generating and sending your official Customer Property "
-                f"Viewing Acknowledgement form right now for your review."
-            )
-        collected_data["scheduled_viewing_date"] = scheduled_viewing_dt.isoformat()
-        collected_data["scheduled_property_title"] = prop_title
-        session["viewing_scheduled"] = True
+        # A viewing request is a handover. The bot does not book a slot,
+        # name a date, or send a viewing acknowledgement form.
+        schedule_viewing = False
+        scheduled_viewing_dt = None
+        response_text = "The assigned agent will contact you as soon as possible."
 
     # Step 3: Qualified Handover Detection (sufficient information gathered)
     current_role = (collected_data.get("customer_category") or session.get("current_agent") or "buyer").lower()

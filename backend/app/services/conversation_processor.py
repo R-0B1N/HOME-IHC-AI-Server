@@ -1630,11 +1630,13 @@ class ConversationQueueProcessor:
         if handover_initiated and not assignment_verified and not photo_no_match and str(intent).strip().lower() not in {
             "out_of_scope", "out_of_context", "agent", "agent_inquiry", "broker",
         }:
+            # No specialist was assigned, so the public reply must not name one.
+            # The admin alert already went out. Keep the conversation marked
+            # handed over so the next turn does not alert again.
+            session["handover_completed"] = True
+            session["handover"] = False
             handover_initiated = False
             lead_temp = "Warm" if str(lead_temp).lower() == "hot" else lead_temp
-            session["handover"] = False
-            session.pop("handover_completed", None)
-            session.pop("locked_intent", None)
             response_text = sanitize_unverified_reply(response_text)
             try:
                 SessionManager.save_session(phone_number, session)
@@ -2075,6 +2077,10 @@ class ConversationQueueProcessor:
                 toggle_typing_status(conversation_id, "off")
             except Exception:
                 pass
+            # The simulator calls process() directly and does not run the
+            # Celery acknowledge step. Leaving the batch and the lock in place
+            # makes the next turn look like an empty queue.
+            self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause"}
 
         # 4. Multimodal ingestion
@@ -2330,11 +2336,22 @@ class ConversationQueueProcessor:
             handover_backed=bool(handover_initiated or photo_turn),
             language=(session.get("language") or "en"),
         )
+        first_contact = not bool(
+            conversation_history
+            and (
+                "Assistant:" in conversation_history
+                or "Irene Leong" in conversation_history
+            )
+        )
         response_text = apply_style_contract(
             response_text,
-            first_contact=False,
+            first_contact=first_contact,
             preserve=bool(photo_turn and turn_has_image),
         )
+        from app.services.system_prompts import is_explicit_handover_request
+
+        if handover_result and is_explicit_handover_request(turn_text or ""):
+            response_text = "The assigned agent will contact you as soon as possible."
 
         # 10. Dispatch media, response text, and viewing forms.
         # Recheck the human pause here so a staff reply during the debounce

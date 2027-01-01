@@ -165,7 +165,7 @@ def detect_customer_language(text: str) -> str:
     if len(words) > 3:
         if len(malay_hits) >= 2 or (len(malay_hits) >= 1 and (len(malay_hits) / len(words)) >= 0.3):
             return "ms"
-    elif len(malay_hits) >= 1:
+    elif len(malay_hits) >= 1 and malay_hits != {"saya"}:
         return "ms"
 
     return "en"
@@ -277,6 +277,23 @@ def resolve_customer_language(session: dict, text: str, conversation_history: st
     stored language, or English when nothing has been stored yet.
     """
     session = session if isinstance(session, dict) else {}
+    own = strip_vision_artifacts(text or "")
+    if re.search(r"\b(?:continue|speak|reply|talk|write)\s+in\s+english\b|\bin english please\b", own, re.IGNORECASE):
+        session["language"] = "en"
+        session["language_locked"] = "en"
+        return "en"
+    if session.get("language_locked") in {"en", "ms", "zh"}:
+        return session["language_locked"]
+    # The current message wins when it is clearly one language. Older lines
+    # must not pull an English reply back into Chinese or Malay.
+    if own:
+        current = detect_customer_language(own)
+        if current in {"zh", "ms"}:
+            session["language"] = current
+            return current
+        if current == "en" and len(own.split()) >= 2:
+            session["language"] = "en"
+            return "en"
     evidence = customer_language_evidence(text, conversation_history)
     if not evidence:
         if not session.get("language"):
