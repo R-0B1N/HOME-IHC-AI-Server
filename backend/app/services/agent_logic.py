@@ -1289,6 +1289,43 @@ def guard_own_staff_phone_reply(
     return _SIGN_FOLLOWUP.get(language, _SIGN_FOLLOWUP["en"])
 
 
+def _restore_held_category(session: dict, collected: dict, text: str) -> None:
+    """A classifier label must not replace a role the customer already stated."""
+    from app.services.role_contract import assess_turn, own_landlord_rent
+
+    prior = str(session.get("_category_before_turn") or "").strip().lower()
+    if prior not in {"landlord", "tenant", "renter", "agent", "broker", "seller"}:
+        return
+    role = assess_turn(text).get("role")
+    if role not in {"none", "", "ambiguous"}:
+        return
+    kept = "renter" if prior in {"tenant", "renter"} else prior
+    collected["customer_category"] = kept
+    session["current_agent"] = "RENTER" if kept == "renter" else kept.upper()
+    if kept == "landlord":
+        rent = own_landlord_rent(text)
+        if rent:
+            collected["expected_rent"] = rent
+            collected["expected_rent_grounded"] = True
+            collected["expected_rental"] = rent
+
+
+def _drop_invented_place_and_budget(collected: dict, text: str) -> None:
+    """Drop a town or amount the customer did not say."""
+    raw = (text or "").lower()
+    if re.search(r"anywhere in malaysia|anywhere|seluruh malaysia", raw):
+        for key in ("location", "buyer_location", "current_location"):
+            value = str(collected.get(key) or "")
+            if value and value.lower() not in raw:
+                collected[key] = "any"
+    if re.search(r"\bnegotiable\b", raw) and not re.search(r"\brm\s*\d", raw):
+        for key in ("budget", "buyer_budget", "rent_budget"):
+            value = str(collected.get(key) or "")
+            if value and not re.search(r"\d", raw):
+                collected.pop(key, None)
+        collected["budget"] = "negotiable"
+
+
 def _record_sign_enquiry(session, collected_data, raw_text, images, sign_contact) -> None:
     """
     A readable FOR RENT sign with no first-person ownership is a tenant enquiry.
@@ -1343,11 +1380,23 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     session["last_customer_text"] = raw_text
     collected_data = session.setdefault("collected_data", {})
     session["_category_before_turn"] = str(
-        collected_data.get("customer_category") or ""
+        collected_data.get("customer_category") or session.get("current_agent") or ""
     ).strip().lower()
 
     # Language follows the customer's own words. A CJK vision note must not overwrite it.
     own_words = strip_vision_artifacts(actual_text)
+    filler_now = " ".join((own_words or "").split()).lower() in {
+        "sure", "ok", "okay", "yes", "ya", "yup",
+    }
+    history_l = (conversation_history or "").lower()
+    if filler_now and ("photo" in history_l or "picture" in history_l or "gambar" in history_l):
+        session["collected_data"] = collected_data
+        return {
+            "response": "Please send the photo when you are ready.",
+            "handover": False,
+            "images_to_send": [],
+            "updated_session": session,
+        }
     captionless_photo = _is_captionless_photo(actual_text, images)
     customer_lang = resolve_customer_language(session, actual_text, conversation_history)
 
@@ -1405,6 +1454,21 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         if is_asking_for_more_info:
             # After handover the bot does not continue qualification. A question
             # gets the signed handover line until staff resume the chat.
+            # A language switch is acknowledged in the language they asked for.
+            if re.search(r"\b(?:continue in english|in english|english please)\b", raw_lower):
+                session["language"] = "en"
+                session["language_locked"] = True
+                return {
+                    "response": (
+                        "We can continue in English. "
+                        "The assigned agent will contact you as soon as possible."
+                    ),
+                    "handover": False,
+                    "promises_handover": False,
+                    "post_handover_concierge": True,
+                    "images_to_send": [],
+                    "updated_session": session,
+                }
             return {
                 "response": "The assigned agent will contact you as soon as possible.",
                 "handover": False,
@@ -1643,17 +1707,17 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     elif business_card_turn:
         matched_prop = None
     elif not is_seller_or_agent_turn:
-        matched_prop = find_matching_property(raw_text)
+        tenant_turn = str(collected_data.get("customer_category") or "").lower() in {"renter", "tenant"}
+        matched_prop = None if tenant_turn else find_matching_property(raw_text)
         if matched_prop:
             session["interested_property"] = matched_prop
             collected_data["property_of_interest"] = matched_prop["title"]
             if not collected_data.get("buyer_property_type"):
                 categories = matched_prop.get("property_category") or []
                 collected_data["buyer_property_type"] = categories[0] if categories else matched_prop["title"]
-            if not collected_data.get("buyer_location"):
-                collected_data["buyer_location"] = matched_prop.get("city") or matched_prop.get("state") or "Pahang"
-            if not collected_data.get("buyer_budget") and matched_prop.get("price"):
-                collected_data["buyer_budget"] = f"RM {matched_prop['price']:,.0f}"
+            # Listing town and price are not the customer's own location or budget.
+            if not collected_data.get("customer_category"):
+                collected_data["customer_category"] = "buyer"
             if not collected_data.get("customer_category"):
                 collected_data["customer_category"] = "buyer"
 
@@ -1719,7 +1783,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
         session["current_agent"] = "BUYER"
         collected_data["customer_category"] = "buyer"
-    elif turn_intent == "seller_intake" or (is_existing_seller and turn_intent not in ["buyer_search", "agent_inquiry", "agent"]):
+    elif (
+        turn_intent == "seller_intake"
+        or (is_existing_seller and turn_intent not in ["buyer_search", "agent_inquiry", "agent"])
+    ) and str(session.get("_category_before_turn") or "") not in {"landlord", "tenant", "renter", "agent", "broker"}:
         seller_track["status"] = "active"
         seller_track["last_active"] = datetime.datetime.utcnow().isoformat()
         if session.get("latest_document_extract"):
@@ -1770,6 +1837,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if explicit_category == "seller":
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
+    _restore_held_category(session, collected_data, raw_text)
+    _drop_invented_place_and_budget(collected_data, own_words or raw_text)
 
     # One intake question per turn. Starts when a category is chosen and
     # continues until each item has been answered or skipped.
@@ -1992,6 +2061,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                     continue
             collected_data[k] = v
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
+    _restore_held_category(session, collected_data, raw_text)
+    _drop_invented_place_and_budget(collected_data, own_words or raw_text)
 
     is_out_of_context = llm_analysis.get("is_out_of_context", False)
 
@@ -2294,6 +2365,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             response_text,
             flags=re.IGNORECASE,
         ).strip() or "Thank you. I have noted those details."
+    if re.search(r"schedule a viewing|arrange a viewing|book a viewing|like to schedule", response_text or "", re.IGNORECASE):
+        response_text = "The assigned agent will contact you as soon as possible."
+        if not handover:
+            handover = True
+            handover_reason = handover_reason or "viewing"
 
     turn_has_image = _turn_has_photo(actual_text, images)
     handover_backed = bool(this_turn_photo_no_match or handover)

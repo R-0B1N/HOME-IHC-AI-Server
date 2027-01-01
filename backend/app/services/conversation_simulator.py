@@ -419,7 +419,11 @@ def run_scenario(
                     "event": "conversation_status_changed",
                     "status": status,
                     "id": identity["conversation_id"],
-                    "conversation": {"id": identity["conversation_id"], "status": status},
+                    "conversation": {
+                        "id": identity["conversation_id"],
+                        "status": status,
+                        "meta": {"sender": {"phone_number": identity["phone"], "name": identity["name"]}},
+                    },
                 }
                 webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
                 outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else role
@@ -582,7 +586,11 @@ def _lead_fields(phone: str) -> Dict[str, Any]:
         "category": collected.get("customer_category") or session.get("current_agent"),
         "location": collected.get("location") or collected.get("buyer_location"),
         "property_type": collected.get("property_type") or collected.get("buyer_property_type"),
-        "budget": collected.get("buyer_budget") or collected.get("budget") or collected.get("rent_budget"),
+        "budget": (
+            collected.get("rent_budget")
+            if str(collected.get("customer_category") or "").lower() in {"renter", "tenant"}
+            else None
+        ) or collected.get("buyer_budget") or collected.get("budget") or collected.get("rent_budget"),
         "asking_price": collected.get("asking_price"),
         "expected_rent": collected.get("expected_rent"),
         "entity": answers.get("tenancy_entity") or answers.get("renting_for"),
