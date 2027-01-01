@@ -530,6 +530,12 @@ def run_scenario(
                             })
                         elif item.get("kind") == "listing_image":
                             extra_events.append("listing_image")
+                        elif item.get("kind") == "chatwoot_http":
+                            extra_events.append({
+                                "event": "chatwoot_http",
+                                "method": item.get("method") or "",
+                                "url": item.get("url") or "",
+                            })
                     _append_transcript(store, identity["conversation_id"], {
                         "content": str(turn.get("text") or ""),
                         "message_type": "incoming",

@@ -1453,8 +1453,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     photo_offer = bool(re.search(r"\b(?:send|share).{0,20}\b(?:photo|picture|gambar)\b|\bcan i send\b", (own_words or "").lower()))
     if photo_offer or (filler_now and ("photo" in history_l or "picture" in history_l or "gambar" in history_l)):
         session["collected_data"] = collected_data
+        if session.get("photo_invite_sent"):
+            invite = "Great, I'm ready when you are."
+        else:
+            invite = "Yes, please send the photo."
+            session["photo_invite_sent"] = True
         return {
-            "response": "Yes, please send the photo.",
+            "response": invite,
             "handover": False,
             "images_to_send": [],
             "updated_session": session,
@@ -1477,7 +1482,22 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # 1.5 Post-Handover Concierge Mode:
     # Once handover has been initiated for this conversation, lock intent, state, and temperature.
     # Only reply if the customer is asking for more information or thank the customer for contacting.
-    if session.get("handover_completed"):
+    photo_turn_now = _turn_has_photo(actual_text, images)
+    if (session.get("handover_completed") or photo_handover_is_active(session)) and not photo_turn_now:
+        if photo_handover_is_active(session) and customer_asks_about_open_photo(own_words):
+            follow_reply = photo_handover_followup_reply(customer_lang, own_words)
+            session["customer_told_unit_check"] = True
+            session["photo_followup"] = True
+            session["post_handover_concierge"] = True
+            return {
+                "response": follow_reply,
+                "handover": False,
+                "promises_handover": False,
+                "photo_followup": True,
+                "post_handover_concierge": True,
+                "images_to_send": [],
+                "updated_session": session,
+            }
         locked_intent = (
             session.get("locked_intent")
             or session.get("current_agent")
