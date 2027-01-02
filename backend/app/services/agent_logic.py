@@ -1100,11 +1100,17 @@ def _zh_town(town: str) -> str:
 
 
 _MARKETING_PREFIX = re.compile(
-    r"^(?:major\s+price\s+drop|price\s+drop|hot\s+deal|urgent\s+sale|"
-    r"below\s+market|must\s+sell|new)\s*[!！.。:：\-–—]*\s*",
+    r"^(?:"
+    r"(?:major\s+price\s+drop|price\s+drop|hot\s+deal|urgent\s+sale|"
+    r"below\s+market|must\s+sell)\b(?:\s+|[!！.。:：\-–—,，;|*~]+)\s*"
+    r"|new\b[!！]+\s*"
+    r")",
     re.IGNORECASE,
 )
-_TITLE_DEBRIS = re.compile(r"^[\W_]+|[\W_]+$", re.UNICODE)
+_TITLE_DEBRIS = re.compile(
+    r"^(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+"
+    r"|(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+$"
+)
 
 
 def display_listing_title(title: str) -> str:
