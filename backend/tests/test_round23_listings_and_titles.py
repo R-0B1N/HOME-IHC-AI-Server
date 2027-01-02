@@ -280,6 +280,78 @@ class Round23ListingAndTitleTests(unittest.TestCase):
         self.assertNotIn("49", reply)
         self.assertIn("buyer", report["turns"][0].get("labels") or [])
 
+    def test_legacy_session_keeps_stored_bentong_without_grounded_towns(self):
+        from unittest.mock import patch
+
+        from app.services import agent_logic
+
+        session = {
+            "introduced": True,
+            "language": "en",
+            "persona_locked": "buyer",
+            "collected_data": {
+                "introduced": True,
+                "customer_category": "buyer",
+                "location": "Bentong",
+                "buyer_location": "Bentong",
+                "property_type": "Land",
+                "buyer_property_type": "Land",
+            },
+        }
+        self.assertNotIn("grounded_towns", session)
+        seen = []
+
+        def fake_search(criteria, limit=10):
+            seen.append(dict(criteria or {}))
+            return list(LONG_LISTINGS)
+
+        with patch.object(agent_logic, "search_properties", side_effect=fake_search), \
+             patch.object(agent_logic, "generate_conversational_response", return_value={
+                 "response": "STUB",
+                 "extracted_data": {},
+             }):
+            result = agent_logic.process_persona_state_machine(
+                phone_number="+60000000923",
+                raw_text="any durian land?",
+                session=session,
+                conversation_history="User: Looking for land in Bentong\nAssistant: Which type?",
+                contact_name="Legacy",
+            )
+        collected = (result.get("updated_session") or session).get("collected_data") or {}
+        self.assertEqual(collected.get("location"), "Bentong")
+        self.assertEqual(collected.get("buyer_location"), "Bentong")
+        self.assertTrue(any(str(item.get("location") or "") == "Bentong" for item in seen), seen)
+        self.assertIn("Bentong", (result.get("updated_session") or session).get("grounded_towns") or [])
+
+    def test_fresh_session_does_not_store_a_model_town_the_customer_never_said(self):
+        report = self._run_live(
+            [{"text": "Saya nak beli tanah durian"}],
+            intent="buyer_search",
+            reply="Berikut ialah hartanah yang sepadan: Tanah Durian, 5 ekar, di Karak, RM500,000.",
+            extracted={"location": "Karak", "buyer_location": "Karak"},
+            search_results=CROP_LISTINGS,
+        )
+        turn = report["turns"][0]
+        reply = turn.get("reply") or ""
+        self.assertNotIn("Karak", reply)
+        self.assertRegex(reply, r"Kawasan|kawasan|Bandar|bandar")
+        self.assertNotEqual((turn.get("lead_fields") or {}).get("location"), "Karak")
+
+    def test_chinese_town_name_is_grounded(self):
+        from app.services.role_contract import stated_towns
+
+        self.assertEqual(stated_towns("我想在文冬买榴莲地"), ["Bentong"])
+        self.assertEqual(stated_towns("加叻有榴莲地吗"), ["Karak"])
+        report = self._run_live(
+            [{"text": "我想在文冬买榴莲地，可以介绍一下吗？"}],
+            intent="buyer_search",
+            reply="STUB",
+            search_results=LONG_LISTINGS,
+        )
+        turn = report["turns"][0]
+        self.assertEqual((turn.get("lead_fields") or {}).get("location"), "Bentong")
+        self.assertIn("以下是符合的房产", turn.get("reply") or "")
+
     def test_malay_beli_locks_buyer(self):
         self.assertEqual(category_evidence("beli tanah durian di Raub"), "buyer")
         self.assertEqual(category_evidence("nak beli tanah durian di Raub"), "buyer")

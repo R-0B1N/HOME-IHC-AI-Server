@@ -1213,17 +1213,53 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     return ", ".join(bits)
 
 
+def _seed_legacy_grounded_towns(session: dict, collected: dict) -> None:
+    """A session from before grounded_towns existed keeps the location it already stored."""
+    if not isinstance(session, dict) or "grounded_towns" in session:
+        return
+    stored = str((collected or {}).get("location") or (collected or {}).get("buyer_location") or "").strip()
+    if stored and stored.lower() not in {"any", "none", "null"}:
+        session["grounded_towns"] = [stored]
+    else:
+        session["grounded_towns"] = []
+
+
+def _town_was_stated(town: str, text: str) -> bool:
+    raw = str(town or "").strip()
+    if not raw:
+        return False
+    if raw.lower() in str(text or "").lower():
+        return True
+    return any(raw.lower() == item.lower() for item in stated_towns(text or ""))
+
+
+def _location_is_usable(session: dict, town: str, text: str) -> bool:
+    """A stored or customer-stated town may be searched. A town invented this turn may not."""
+    raw = str(town or "").strip()
+    if not raw:
+        return False
+    grounded = [str(item) for item in (session.get("grounded_towns") or [])]
+    if any(raw.lower() == item.lower() for item in grounded):
+        return True
+    return _town_was_stated(raw, text)
+
+
+def _may_store_location(session: dict, collected: dict, new_loc: str, text: str) -> bool:
+    """Save a town the customer stated, or keep rewriting the town already stored."""
+    raw = str(new_loc or "").strip()
+    if not raw:
+        return False
+    if _town_was_stated(raw, text):
+        return True
+    existing = str((collected or {}).get("location") or (collected or {}).get("buyer_location") or "").strip()
+    return bool(existing) and existing.lower() == raw.lower()
+
+
 def _deterministic_listing_reply(collected: dict, language: str, session: dict) -> str:
     """Named listings for a known town, then exactly one next intake question."""
     town = str(collected.get("location") or collected.get("buyer_location") or "").strip()
-    said = " ".join(
-        str(part or "")
-        for part in (session.get("last_customer_text"), session.get("conversation_history"))
-    )
-    grounded = [str(item) for item in (session.get("grounded_towns") or [])]
-    if not town or (grounded and town not in grounded and town.lower() not in {item.lower() for item in grounded}):
-        return ""
-    if not grounded and said and town.lower() not in said.lower() and town not in stated_towns(said):
+    said = str(session.get("last_customer_text") or "")
+    if not _location_is_usable(session, town, said):
         return ""
     crop = _listing_crop(collected, session)
     criteria = {
@@ -1870,6 +1906,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     actual_text = (text or raw_text or "").strip()
     raw_text = actual_text
     session["last_customer_text"] = raw_text
+    collected_data = session.setdefault("collected_data", {})
+    _seed_legacy_grounded_towns(session, collected_data)
     said_towns_now = stated_towns(raw_text)
     if said_towns_now:
         grounded = list(session.get("grounded_towns") or [])
@@ -1877,7 +1915,6 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if town_name not in grounded:
                 grounded.append(town_name)
         session["grounded_towns"] = grounded
-    collected_data = session.setdefault("collected_data", {})
     session["_category_before_turn"] = str(
         collected_data.get("customer_category") or session.get("current_agent") or ""
     ).strip().lower()
@@ -2560,7 +2597,12 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if _curr_cat in ["seller", "owner", "agent", "broker"] or is_seller:
         if _active_label and str(_active_label).strip().lower() not in _placeholders and not collected_data.get("property_type"):
             collected_data["property_type"] = _active_label
-        if _active_loc and str(_active_loc).strip().lower() not in _placeholders and not collected_data.get("location"):
+        if (
+            _active_loc
+            and str(_active_loc).strip().lower() not in _placeholders
+            and not collected_data.get("location")
+            and _may_store_location(session, collected_data, str(_active_loc), own_words or raw_text)
+        ):
             collected_data["location"] = _active_loc
         if (
             _active_budget
@@ -2574,7 +2616,11 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     else:
         if _active_label and str(_active_label).strip().lower() not in _placeholders:
             collected_data["buyer_property_type"] = _active_label
-        if _active_loc and str(_active_loc).strip().lower() not in _placeholders:
+        if (
+            _active_loc
+            and str(_active_loc).strip().lower() not in _placeholders
+            and _may_store_location(session, collected_data, str(_active_loc), own_words or raw_text)
+        ):
             collected_data["buyer_location"] = _active_loc
         if _active_budget:
             collected_data["buyer_budget"] = active_inq.get("budget_formatted")
@@ -2612,10 +2658,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         primary_crit = dict(memory_context["primary_criteria"] or {})
         known_town = str(primary_crit.get("location") or collected_data.get("location") or collected_data.get("buyer_location") or "").strip()
         said_towns = stated_towns(own_words or raw_text)
-        grounded = [str(item) for item in (session.get("grounded_towns") or [])]
-        if known_town and grounded and known_town not in grounded and known_town.lower() not in {item.lower() for item in grounded}:
-            known_town = ""
-        elif known_town and not grounded and not said_towns:
+        if known_town and not _location_is_usable(session, known_town, own_words or raw_text):
             known_town = ""
         if not known_town and not said_towns:
             available_properties = []
@@ -2672,6 +2715,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         if k in {"asking_price", "seller_asking_price", "buyer_budget", "rent_budget", "is_owner", "customer_category"}:
             continue
         if v and str(v).lower() not in ["null", "none", ""]:
+            if k in {"location", "buyer_location"} and not _may_store_location(
+                session, collected_data, str(v), own_words or raw_text
+            ):
+                continue
             if k == "location" and is_listing_question(raw_text):
                 mentioned = {town.lower() for town in stated_towns(raw_text)}
                 if not mentioned or not any(town in str(v).lower() for town in mentioned):
@@ -3029,22 +3076,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
 
     customer_towns = stated_towns(own_words or raw_text)
     known_location = str(collected_data.get("location") or collected_data.get("buyer_location") or "").strip()
-    grounded = [str(item) for item in (session.get("grounded_towns") or [])]
-    grounded_lower = {item.lower() for item in grounded}
-    location_stated = bool(
-        known_location
-        and (
-            known_location.lower() in grounded_lower
-            or known_location in grounded
-            or known_location.lower() in (own_words or raw_text or "").lower()
-            or known_location in customer_towns
-        )
-    )
-    if known_location and not location_stated:
-        collected_data.pop("location", None)
-        collected_data.pop("buyer_location", None)
+    if known_location and not _location_is_usable(session, known_location, own_words or raw_text):
         known_location = ""
-    if not customer_towns and not known_location and not grounded and response_text and _LISTING_REPLY.search(response_text):
+    if not customer_towns and not known_location and response_text and _LISTING_REPLY.search(response_text):
         from app.services.qualification_questions import next_qualification_question
 
         _key, area_question = next_qualification_question(
