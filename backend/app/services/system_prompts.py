@@ -31,6 +31,8 @@ MALAY_KEYWORDS = {
     "hutan", "tengok", "pajakan", "ekar", "padi", "pelan", "geran",
     "jawatan", "kosong", "kerja", "sy", "blh", "dkt", "kat", "bwh",
     "pukul", "pejabat", "buka", "dibuka", "isnin", "jumaat", "hingga",
+    "untuk", "nak", "mahu", "kegunaan", "keluarga", "tanam", "hujung",
+    "minggu", "dusun", "kebun", "cari", "dekat", "beli",
 }
 
 CHINESE_PATTERN = re.compile(r'[\u4e00-\u9fff]')
@@ -141,7 +143,7 @@ def detect_customer_language(text: str) -> str:
     """
     if not text or not isinstance(text, str):
         return "en"
-    clean = text.strip()
+    clean = strip_vision_artifacts(text).strip() if "[photo shows:" in text.lower() or "[customer sent a photo" in text.lower() else text.strip()
     if not clean:
         return "en"
 
@@ -157,7 +159,8 @@ def detect_customer_language(text: str) -> str:
     strong_malay_phrases = [
         "talipon", "terima kasih", "selamat pagi", "selamat petang", "selamat malam", 
         "bilik sewa", "sewa kosong", "nak jual", "nak sewa", "nak beli", "saya nak", 
-        "kat mana", "dkt mana", "berapa harga", "boleh tahu", "tolong call", "hubungi saya"
+        "kat mana", "dkt mana", "berapa harga", "boleh tahu", "tolong call", "hubungi saya",
+        "hujung minggu", "untuk kegunaan",
     ]
     if any(kw in clean.lower() for kw in strong_malay_phrases):
         return "ms"

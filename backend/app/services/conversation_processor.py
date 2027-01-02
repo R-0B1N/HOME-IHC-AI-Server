@@ -575,10 +575,11 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
         reply = re.sub(r"\s*Thanks, I have noted that\.\s*$", "", reply, flags=re.IGNORECASE).strip()
     if ("?" in reply or "？" in reply) and not ack_only:
         previous = str(session.get("last_question_text") or "").strip()
-        asked = next((part.strip() for part in re.split(r"(?<=[?？])\s*", reply) if "?" in part or "？" in part), "")
-        if previous and asked and asked == previous:
+        asked = _trailing_question(reply)
+        previous_question = _trailing_question(previous) or previous
+        if previous_question and asked and asked == previous_question:
             reply = reply.replace(asked, _rephrase_question(session.get("last_asked_field"), session.get("language") or "en", asked))
-        session["last_question_text"] = next((part.strip() for part in re.split(r"(?<=[?？])\s*", reply) if "?" in part or "？" in part), asked)
+        session["last_question_text"] = _trailing_question(reply) or asked
         return reply
     collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
     role = str(collected.get("customer_category") or "buyer")
@@ -606,6 +607,12 @@ def close_intake_reply(text: str, session: Optional[dict] = None, turn_text: str
         if str(turn_text or "").strip() and "?" not in reply and "？" not in reply and "mecard.my" not in reply:
             return f"{reply} {question}".strip()
     return reply or question or reply
+
+
+def _trailing_question(text: str) -> str:
+    """The final question sentence, not the listing text in front of it."""
+    match = re.search(r"([^?？.。]*[?？])\s*$", str(text or "").strip())
+    return match.group(1).strip() if match else ""
 
 
 def _rephrase_question(key: Optional[str], language: str, original: str) -> str:
@@ -677,14 +684,22 @@ def suppress_repeated_questions(text: str, session: Optional[dict] = None) -> st
             from app.services.qualification_questions import next_qualification_question
 
             role = str(collected.get("customer_category") or "buyer")
+            listing_reply = bool(re.search(
+                r"here are matching listings|berikut ialah hartanah yang sepadan|以下是符合的房产|"
+                r"i do not have a matching listing|saya belum ada hartanah|暂时没有",
+                cleaned,
+                re.IGNORECASE,
+            ))
             _key, question = next_qualification_question(
                 role,
                 collected,
                 session.get("language") or "en",
-                last_key=previous,
+                last_key=None if listing_reply else previous,
                 advance=False,
             )
-            if question and _key != previous:
+            # A listing answer still ends with one next question, even when
+            # that same missing field was asked on the previous turn.
+            if question and (_key != previous or listing_reply):
                 cleaned = f"{cleaned} {question}".strip()
                 session["last_asked_field"] = _key
     return cleaned or str(text or "")

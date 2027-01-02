@@ -1099,8 +1099,37 @@ def _zh_town(town: str) -> str:
     return _ZH_TOWNS.get(str(town or "").strip().lower(), town)
 
 
+_MARKETING_PREFIX = re.compile(
+    r"^(?:"
+    r"(?:major\s+price\s+drop|price\s+drop|hot\s+deal|urgent\s+sale|"
+    r"below\s+market|must\s+sell)\b(?:\s+|[!！.。:：\-–—,，;|*~]+)\s*"
+    r"|new\b[!！]+\s*"
+    r")",
+    re.IGNORECASE,
+)
+_TITLE_DEBRIS = re.compile(
+    r"^(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+"
+    r"|(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+$"
+)
+
+
+def display_listing_title(title: str) -> str:
+    """Strip marketing prefixes and leftover punctuation from a displayed title.
+
+    The stored listing title is left unchanged.
+    """
+    cleaned = str(title or "").strip()
+    cleaned = _TITLE_DEBRIS.sub("", cleaned).strip()
+    previous = None
+    while cleaned and cleaned != previous:
+        previous = cleaned
+        cleaned = _MARKETING_PREFIX.sub("", cleaned).strip()
+        cleaned = _TITLE_DEBRIS.sub("", cleaned).strip()
+    return cleaned
+
+
 def _listing_line(item: dict, language: str, town: str) -> str:
-    title = str(item.get("title") or "").strip()
+    title = display_listing_title(item.get("title") or "")
     acres = item.get("land_area_acres")
     if acres is None:
         acres = item.get("acres")
