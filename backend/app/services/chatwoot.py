@@ -357,9 +357,14 @@ def _prepare_public_content(conversation_id, content):
         finalized = finalize_customer_reply(content, session, turn_text=ctx.get("turn_text") or "")
         if not str(finalized or "").strip():
             finalized = finalize_customer_reply("", session, turn_text=ctx.get("turn_text") or "")
-        from app.services.conversation_processor import tenant_budget_invariant
+        from app.services.conversation_processor import apply_question_ask_cap, tenant_budget_invariant
 
         finalized = tenant_budget_invariant(finalized, session, ctx.get("turn_text") or "")
+        finalized = apply_question_ask_cap(
+            finalized,
+            session,
+            session.get("language") or "en",
+        )
         return str(finalized or "").strip()
     text = "" if content is None else str(content)
     if not text.strip():

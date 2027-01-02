@@ -389,12 +389,22 @@ def _absorb_tenant_fields(collected: dict, text: str) -> None:
         _mark("property_type")
         if not _filled(collected, "property_type"):
             collected["property_type"] = raw[:80]
-    if "for myself" in low or "for my family" in low or "personal name" in low:
+    if any(phrase in low for phrase in (
+        "for myself", "for my family", "personal name",
+        "diri sendiri", "untuk diri sendiri", "keluarga", "sendiri",
+        "我自己", "自己", "家人",
+    )):
         _mark("renting_for")
         _mark("confirm_property")
-    if "personal name" in low or low == "personal":
+    if any(phrase in low for phrase in (
+        "personal name", "nama peribadi", "atas nama sendiri", "peribadi",
+        "个人名义", "个人",
+    )) or low == "personal":
         _mark("tenancy_entity")
-    if "company name" in low or "under a company" in low:
+    if any(phrase in low for phrase in (
+        "company name", "under a company", "nama syarikat", "syarikat",
+        "公司名义", "公司",
+    )):
         _mark("tenancy_entity")
     if "malaysian" in low or "nationality" in low:
         answers["nationality"] = "Malaysian" if "malaysian" in low else raw[:80]

@@ -396,7 +396,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     turn = str(turn_text or "")
 
     if "mecard.my" in reply and not reply.lower().startswith(("http://", "https://", "mecard.my/")):
-        return reply
+        return apply_question_ask_cap(reply, session, language)
 
     photo_ack = _photo_ack_for_open_handover(session, language, turn)
 
@@ -798,6 +798,8 @@ def _kept_customer_answer(reply: str, turn_text: str, language: str, session: Op
             continue
         if re.search(r"budget|bajet|预算", sentence, re.IGNORECASE) or _reply_shows_listing(sentence):
             continue
+        if not _kept_sentence_fits_question(sentence, turn_text, session):
+            continue
         kept.append(sentence)
         if len(kept) == 2:
             break
@@ -809,6 +811,38 @@ def _kept_customer_answer(reply: str, turn_text: str, language: str, session: Op
         "ms": "Soalan yang baik, pasukan akan sahkan perkara itu untuk anda.",
         "zh": "这个问题很好，团队会为您确认。",
     }.get(language, "Good question, the team will confirm that for you.")
+
+
+def _kept_sentence_fits_question(sentence: str, turn_text: str, session: dict) -> bool:
+    """Keep a side-question sentence only when it answers the question and stays in the grounded town."""
+    from app.services.role_contract import stated_towns
+
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    grounded = str(collected.get("location") or collected.get("buyer_location") or "").strip().lower()
+    named = [town.lower() for town in stated_towns(sentence)]
+    if re.search(r"\bbera\b", sentence or "", re.IGNORECASE):
+        named.append("bera")
+    if named and (not grounded or any(town not in grounded and grounded not in town for town in named)):
+        return False
+    if re.search(
+        r"rumah teres|taman |semi-d|shop ?lot|listing|hartanah|店面|店屋|RM\s*\d",
+        sentence or "",
+        re.IGNORECASE,
+    ):
+        return False
+    topics = (
+        ("school", "sekolah", "学校"),
+        ("hospital", "hospital", "医院"),
+        ("shop", "kedai", "店"),
+        ("clinic", "klinik", "诊所"),
+        ("market", "pasar", "市场"),
+    )
+    question = str(turn_text or "").lower()
+    answer = str(sentence or "").lower()
+    asked = [group for group in topics if any(word in question for word in group)]
+    if not asked:
+        return False
+    return any(any(word in answer for word in group) for group in asked)
 
 
 def apply_question_ask_cap(reply: str, session: Optional[dict] = None, language: str = "en") -> str:
@@ -835,6 +869,9 @@ def apply_question_ask_cap(reply: str, session: Optional[dict] = None, language:
             matched_key = step["key"]
             matched_question = question
             break
+    if not matched_key and re.search(r"\butilities\b|\butiliti\b|公用设施", text, re.IGNORECASE):
+        matched_key = "utilities"
+        matched_question = "Which utilities do you need?"
     if not matched_key:
         return text
     counts = session.setdefault("question_ask_counts", {})
@@ -2840,7 +2877,15 @@ class ConversationQueueProcessor:
                 live_session,
                 turn_text=getattr(self, "_turn_text", "") or "",
             )
+            try:
+                SessionManager.save_session(phone_number, live_session)
+            except Exception:
+                pass
             send_message(conversation_id, response_text)
+            try:
+                SessionManager.save_session(phone_number, live_session)
+            except Exception:
+                pass
             self._reply_claimed = True
         except Exception as me:
             logger.error(f"Failed to send response message to conv {conversation_id}: {me}")
@@ -3368,6 +3413,12 @@ class ConversationQueueProcessor:
 
             response_text = signed_customer_line(session.get("language") or "en")
         try:
+            stored = SessionManager.get_session(phone_number) or {}
+            stored_counts = stored.get("question_ask_counts") if isinstance(stored, dict) else None
+            if isinstance(stored_counts, dict):
+                current = session.setdefault("question_ask_counts", {})
+                for key, value in stored_counts.items():
+                    current[key] = max(int(current.get(key) or 0), int(value or 0))
             SessionManager.save_session(phone_number, session)
         except Exception:
             pass
