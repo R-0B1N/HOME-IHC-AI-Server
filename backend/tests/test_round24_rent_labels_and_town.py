@@ -107,6 +107,28 @@ class Round24RentLabelTownTests(unittest.TestCase):
         self.assertNotIn("bajet", reply.lower())
         self.assertNotIn("0 ekar", reply)
 
+    def test_owner_and_tenant_rent_phrases(self):
+        landlord = (
+            "我有房子出租",
+            "我的房子要出租",
+            "我有一间店屋想租出去",
+            "房子出租，月租1500",
+            "rumah saya nak sewa",
+            "saya ada rumah untuk disewa",
+            "saya ada rumah nak sewa",
+        )
+        tenant = (
+            "有房子出租吗",
+            "我想租房",
+            "有出租的房子吗",
+            "Ada rumah untuk disewa di Bentong?",
+            "saya nak sewa rumah",
+        )
+        for text in landlord:
+            self.assertEqual(category_evidence(text), "landlord", text)
+        for text in tenant:
+            self.assertEqual(category_evidence(text), "tenant", text)
+
     def test_owner_rent_offer_stays_landlord(self):
         for text in (
             "nak sewakan rumah saya",
