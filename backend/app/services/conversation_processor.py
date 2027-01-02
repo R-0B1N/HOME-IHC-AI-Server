@@ -530,14 +530,16 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     target_language = "en" if asked_english else language
     if _photo_or_card_turn(session, turn):
         reply = _photo_turn_reply(reply, session, target_language, turn, "")
-        return tenant_budget_invariant(reply, session, turn)
+        reply = tenant_budget_invariant(reply, session, turn)
+        return apply_question_ask_cap(reply, session, target_language)
     dropped = bool(changed) or bool(session.pop("reply_sentences_dropped", False))
     reply = ensure_listing_closing_question(reply, session, target_language)
     reply = ensure_tenant_step_reply(reply, session, target_language, turn)
     if dropped:
         reply = ensure_reply_has_question(reply, session, target_language, turn)
     reply = ensure_ambiguous_role_question(reply, session, target_language, turn)
-    return tenant_budget_invariant(reply, session, turn)
+    reply = tenant_budget_invariant(reply, session, turn)
+    return apply_question_ask_cap(reply, session, target_language)
 
 
 def ensure_listing_closing_question(text: str, session: Optional[dict] = None, language: str = "en") -> str:
@@ -632,12 +634,10 @@ def _card_followup_question(session: dict, language: str) -> str:
                 question = step.get(lang) or step.get("en") or ""
                 asked = int(counts.get(last_key) or 0)
                 if question and asked < 2:
-                    counts[last_key] = asked + 1
                     return question
                 break
     key, question = next_qualification_question(role, collected, lang, last_key=last_key, advance=False)
     if question and int(counts.get(key) or 0) < 2:
-        counts[key] = int(counts.get(key) or 0) + 1
         session["last_asked_field"] = key
         return question
     return ""
@@ -746,7 +746,7 @@ def ensure_tenant_step_reply(text: str, session: Optional[dict] = None, language
     shows_listing = _reply_shows_listing(reply)
     if asks_budget or shows_listing or question not in reply:
         session["last_asked_field"] = key
-        kept = _kept_customer_answer(reply, turn_text, lang)
+        kept = _kept_customer_answer(reply, turn_text, lang, session)
         if kept:
             return f"{kept} {question}".strip()
         return question
@@ -766,18 +766,29 @@ def _reply_shows_listing(reply: str) -> bool:
 
 
 def _customer_asked_question(turn_text: str) -> bool:
-    turn = str(turn_text or "")
-    if "?" in turn or "？" in turn:
-        return True
-    return bool(re.search(
-        r"\b(?:is|are|does|do|can|could|berapa|ada)\b|吗|呢|多少",
-        turn,
-        re.IGNORECASE,
-    ))
+    from app.services.qualification_questions import customer_asked_question
+
+    return customer_asked_question(turn_text)
 
 
-def _kept_customer_answer(reply: str, turn_text: str, language: str) -> str:
+def _side_question_ack_allowed(session: dict, turn_text: str) -> bool:
+    """Canned side-question acks are not for the opening enquiry or a step answer."""
+    from app.services.qualification_questions import is_side_question
+    from app.services.role_contract import category_evidence
+
+    if not session.get("qualification_active") and not session.get("last_asked_field"):
+        return False
+    if category_evidence(turn_text):
+        return False
+    if re.search(r"\b(?:rent|sewa|buy|beli|lease)\b|租|买|出租", turn_text or "", re.IGNORECASE):
+        return False
+    pending = session.get("last_asked_field") or session.get("qualification_last_key")
+    return is_side_question(turn_text, pending)
+
+
+def _kept_customer_answer(reply: str, turn_text: str, language: str, session: Optional[dict] = None) -> str:
     """Keep a short answer to the customer's question, without a budget ask or a listing line."""
+    session = session if isinstance(session, dict) else {}
     if not _customer_asked_question(turn_text):
         return ""
     sentences = [part.strip() for part in re.split(r"(?<=[?？.。!！])\s+", str(reply or "")) if part.strip()]
@@ -792,10 +803,63 @@ def _kept_customer_answer(reply: str, turn_text: str, language: str) -> str:
             break
     if kept:
         return " ".join(kept)
+    if not _side_question_ack_allowed(session, turn_text):
+        return ""
     return {
         "ms": "Soalan yang baik, pasukan akan sahkan perkara itu untuk anda.",
         "zh": "这个问题很好，团队会为您确认。",
     }.get(language, "Good question, the team will confirm that for you.")
+
+
+def apply_question_ask_cap(reply: str, session: Optional[dict] = None, language: str = "en") -> str:
+    """A qualification question may be asked twice in total, including the original ask."""
+    session = session if isinstance(session, dict) else {}
+    text = str(reply or "").strip()
+    if not text or session.get("handover_event_fired"):
+        return text
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
+    if role == "renter":
+        role = "tenant"
+    if role not in {"tenant", "buyer", "seller", "landlord", "agent"}:
+        return text
+    from app.services.qualification_questions import _steps_for, next_qualification_question
+
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    matched_key = None
+    matched_question = ""
+    for step in _steps_for(role, collected):
+        question = step.get(lang) or step.get("en") or ""
+        stem = question.split("?")[0].split("？")[0].strip()
+        if stem and stem.lower() in text.lower():
+            matched_key = step["key"]
+            matched_question = question
+            break
+    if not matched_key:
+        return text
+    counts = session.setdefault("question_ask_counts", {})
+    seen = session.setdefault("_question_asks_this_turn", [])
+    already = matched_key in seen
+    if not already and int(counts.get(matched_key) or 0) >= 2:
+        stripped = text.replace(matched_question, "").strip()
+        if matched_question not in text:
+            stem = matched_question.split("?")[0].strip()
+            stripped = re.sub(re.escape(stem) + r"[^?？]*[?？]", "", text, flags=re.IGNORECASE).strip()
+        key, question = next_qualification_question(role, collected, lang, last_key=matched_key, advance=False)
+        if question and int(counts.get(key) or 0) < 2 and key != matched_key:
+            session["last_asked_field"] = key
+            counts[key] = int(counts.get(key) or 0) + 1
+            seen.append(key)
+            return f"{stripped} {question}".strip()
+        if stripped:
+            return stripped
+        if _photo_or_card_turn(session, ""):
+            return _business_card_reply(lang)
+        return "Thanks, I have noted that."
+    if not already:
+        counts[matched_key] = int(counts.get(matched_key) or 0) + 1
+        seen.append(matched_key)
+    return text
 
 
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
@@ -2163,6 +2227,7 @@ class ConversationQueueProcessor:
         """
         with SessionManager.lock_session(phone_number):
             session = SessionManager.get_session(phone_number)
+            session.pop("_question_asks_this_turn", None)
             is_fresh_convo = not conversation_history.strip() or (
                 reset_cutoff_ts > 0 and reset_cutoff_ts >= session.get("created_at", 0)
             )
