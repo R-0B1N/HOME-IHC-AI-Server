@@ -132,6 +132,37 @@ class Round21PhotoLanguageLabelTests(unittest.TestCase):
         self.assertIn("Pejabat dibuka", kept)
         self.assertNotIn("What type of property", kept)
 
+    def test_english_reply_keeps_a_chinese_place_name_and_price(self):
+        reply = "The 文冬 Bentong listing is RM800,000."
+        kept = finalize_customer_reply(
+            reply,
+            {"language": "en", "collected_data": {"customer_category": "buyer", "location": "Bentong"}},
+            turn_text="Any listing in Bentong?",
+        )
+        self.assertEqual(kept, reply)
+        self.assertIn("文冬 Bentong", kept)
+        self.assertIn("RM800,000", kept)
+
+    def test_malay_free_answer_without_marker_words_is_kept(self):
+        reply = "Rumah itu ada tiga bilik dan dekat dengan pekan."
+        kept = finalize_customer_reply(
+            reply,
+            {"language": "ms", "collected_data": {"customer_category": "buyer", "location": "Bentong"}},
+            turn_text="Saya pembeli",
+        )
+        self.assertEqual(kept, reply)
+        self.assertNotIn("Berapakah bajet anda?", kept)
+
+    def test_fully_chinese_free_text_in_an_english_chat_uses_the_english_fallback(self):
+        replaced = finalize_customer_reply(
+            "这块地还在，价格要等团队核对后才能告诉您。",
+            {"language": "en", "collected_data": {"customer_category": "buyer", "location": "Bentong"}},
+            turn_text="Is the land still available?",
+        )
+        self.assertNotRegex(replaced, r"[\u4e00-\u9fff]")
+        self.assertTrue(replaced.strip())
+        self.assertNotEqual(replaced, "这块地还在，价格要等团队核对后才能告诉您。")
+
     def test_sign_chinese_does_not_change_an_english_photo_ack(self):
         kept = finalize_customer_reply(
             _PHOTO_ACK["en"],

@@ -364,9 +364,9 @@ def _reply_needs_photo_ack(reply: str, photo_ack: str, language: str) -> bool:
     if "Thanks for the image" in text or "Terima kasih atas gambar" in text or "谢谢您发来的图片" in text:
         return False
     try:
-        from app.services.reply_language import reply_language
+        from app.services.reply_language import clearly_wrong_script
 
-        if reply_language(text) != language:
+        if clearly_wrong_script(text, language):
             return True
     except Exception:
         pass
@@ -495,7 +495,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         re.IGNORECASE,
     ))
     signed_only = "assigned agent will contact you" in reply.lower() and session.get("handover_event_fired")
-    from app.services.reply_language import enforce_reply_language, reply_language
+    from app.services.reply_language import clearly_wrong_script, enforce_reply_language
 
     guarded = enforce_reply_language(
         reply,
@@ -512,7 +512,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         and not asked_english
         and not signed_only
         and "mecard.my" not in reply
-        and reply_language(reply) != target
+        and clearly_wrong_script(reply, target)
     ):
         reply = photo_ack or fallback_next_question({**session, "language": target})
         reply = enforce_reply_language(reply, target, asked_english=asked_english, signed_only=signed_only)

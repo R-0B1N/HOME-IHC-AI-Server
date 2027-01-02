@@ -1,19 +1,13 @@
 """Keep a customer reply in the customer's language.
 
-Canned lines exist in English, Malay, and Chinese. A line chosen in the
-wrong language is swapped for the same key. A wrong-language line with no
-match is dropped.
+Known canned lines are swapped to the same key in the customer's language.
+Free text is replaced only when it is clearly the wrong script.
 """
 
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
-_MS_MARK = re.compile(
-    r"\b(?:anda|bajet|hartanah|kawasan|gambar|sewa|boleh|saya|terima|kasih|"
-    r"jenis|lokasi|pemilik|agensi|nama|pejabat|dibuka|pukul|isnin|jumaat)\b",
-    re.IGNORECASE,
-)
 
 _CATALOG: Optional[List[Tuple[str, Dict[str, str]]]] = None
 
@@ -85,19 +79,22 @@ def canned_catalog() -> List[Tuple[str, Dict[str, str]]]:
     return _CATALOG
 
 
-def reply_language(text: str) -> str:
-    raw = str(text or "")
-    if _CJK.search(raw):
-        return "zh"
-    try:
-        from app.services.system_prompts import detect_customer_language
+def clearly_wrong_script(text: str, language: str) -> bool:
+    """True only when free text is clearly not in the target script.
 
-        detected = detect_customer_language(raw)
-    except Exception:
-        detected = "en"
-    if detected == "ms" or _MS_MARK.search(raw):
-        return "ms"
-    return "en"
+    A zh reply must contain some Chinese. An English or Malay reply is wrong
+    only when Chinese characters are more than half of the non-space text.
+    English and Malay are not treated as wrong for each other.
+    """
+    raw = str(text or "")
+    compact = re.sub(r"\s+", "", raw)
+    if not compact:
+        return False
+    cjk = len(_CJK.findall(raw))
+    target = language if language in {"en", "ms", "zh"} else "en"
+    if target == "zh":
+        return cjk == 0
+    return cjk > (len(compact) / 2)
 
 
 def swap_canned_language(text: str, language: str) -> str:
@@ -124,7 +121,7 @@ def enforce_reply_language(
     asked_english: bool = False,
     signed_only: bool = False,
 ) -> str:
-    """Swap or drop a reply that is not in the customer's language."""
+    """Swap known canned lines. Free text is left intact for the caller to judge."""
     reply = str(text or "").strip()
     if not reply or "mecard.my" in reply:
         return reply
@@ -132,15 +129,4 @@ def enforce_reply_language(
     if signed_only and target != "en":
         # The signed handover line stays English until the canned-line flag is on.
         return reply
-    reply = swap_canned_language(reply, target)
-    if reply_language(reply) == target:
-        return reply
-    kept = []
-    for sentence in re.split(r"(?<=[?？.。!！])\s+", reply):
-        piece = sentence.strip()
-        if not piece:
-            continue
-        swapped = swap_canned_language(piece, target)
-        if reply_language(swapped) == target:
-            kept.append(swapped)
-    return " ".join(kept).strip()
+    return swap_canned_language(reply, target)
