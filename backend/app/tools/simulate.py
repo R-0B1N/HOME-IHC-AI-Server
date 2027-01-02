@@ -25,9 +25,10 @@ def main(argv=None) -> int:
         help="Use the scenario vision_text instead of the vision model. For tests.",
     )
     args = parser.parse_args(argv)
-    from app.services.conversation_simulator import SimulatorRefused, load_scenario, run_scenario
+    from app.services.conversation_simulator import SimulatorRefused, load_scenario, require_simulator, run_scenario
 
     try:
+        require_simulator()
         report = run_scenario(load_scenario(args.scenario), stub_vision=args.stub_vision)
     except SimulatorRefused as exc:
         print(str(exc), file=sys.stderr)
