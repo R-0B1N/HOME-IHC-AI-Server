@@ -524,6 +524,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         reply = photo_ack
     if not photo_ack:
         reply = ensure_listing_closing_question(reply, session, "en" if asked_english else language)
+        reply = ensure_tenant_step_reply(reply, session, "en" if asked_english else language)
     return reply
 
 
@@ -555,6 +556,32 @@ def ensure_listing_closing_question(text: str, session: Optional[dict] = None, l
         key = "listing_choice"
     session["last_asked_field"] = key
     return f"{body} {question}".strip()
+
+
+def ensure_tenant_step_reply(text: str, session: Optional[dict] = None, language: str = "en") -> str:
+    """A tenant hears the next signed step, and not budget, before Step 2 and Step 3 are answered."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
+    if role not in {"tenant", "renter"} or session.get("handover_event_fired"):
+        return reply
+    from app.services.qualification_questions import next_qualification_question
+
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    key, question = next_qualification_question("tenant", collected, lang, last_key=None, advance=False)
+    if not question or key in {"budget", "rent_budget"}:
+        return reply
+    asks_budget = bool(re.search(r"budget|bajet|预算", reply, re.IGNORECASE))
+    shows_listing = bool(re.search(
+        r"here are matching listings|berikut ialah hartanah|以下是符合的房产|RM\s*\d",
+        reply,
+        re.IGNORECASE,
+    ))
+    if asks_budget or shows_listing or question not in reply:
+        session["last_asked_field"] = key
+        return question
+    return reply
 
 
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
