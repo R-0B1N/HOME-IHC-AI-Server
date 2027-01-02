@@ -17,27 +17,60 @@ from tests import test_qa_rerun_regressions as _qa
 class Round20IsolationAndPathTests(unittest.TestCase):
     _run_live = _qa.QaRerunRegressionTests._run_live
 
+    def _staging(self):
+        return __import__("unittest.mock").mock.patch.dict(
+            os.environ, {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "1"}, clear=False
+        )
+
     def test_purge_refuses_a_real_phone_or_a_low_conversation_id(self):
         store = MemoryRedis()
-        with self.assertRaises(SimulatorInputError):
-            purge_synthetic_identity("+60123456789", 8000001, store)
-        with self.assertRaises(SimulatorInputError):
-            purge_synthetic_identity("+60000000123", 7999999, store)
-        store.set("session:+60000000123", "keep")
-        purge_synthetic_identity("+60000000123", 8000001, store)
+        with self._staging():
+            with self.assertRaises(SimulatorInputError):
+                purge_synthetic_identity("+60123456789", 8000001, store)
+            with self.assertRaises(SimulatorInputError):
+                purge_synthetic_identity("+60000000123", 7999999, store)
+            store.set("session:+60000000123", "keep")
+            purge_synthetic_identity("+60000000123", 8000001, store)
+            self.assertIsNone(store.get("session:+60000000123"))
+
+    def test_purge_keeps_decoy_keys_and_deletes_allow_listed_sim_keys(self):
+        store = MemoryRedis()
+        decoys = {
+            "convo_reply_once_123_ab8012345cd": "keep",
+            "whatsapp_lock_msg_wamid.HBgM8012345x": "keep",
+            "dedupe:17351180123451": "keep",
+            "session:+60123456789": "keep",
+        }
+        for key, value in decoys.items():
+            store.set(key, value)
+        store.set("convo_queue_8012345", "drop")
+        store.set("convo_reply_once_8012345_abc", "drop")
+        store.set("lock:session:+60000000123", "drop")
+        store.set("session:+60000000123", "drop")
+        with self._staging():
+            purge_synthetic_identity("+60000000123", 8012345, store)
+        for key in decoys:
+            self.assertEqual(store.get(key), "keep", key)
+        self.assertIsNone(store.get("convo_queue_8012345"))
+        self.assertIsNone(store.get("convo_reply_once_8012345_abc"))
+        self.assertIsNone(store.get("lock:session:+60000000123"))
         self.assertIsNone(store.get("session:+60000000123"))
 
-    def test_purge_deletes_only_whole_token_keys(self):
+    def test_purge_scenario_and_cli_refuse_production_or_disabled_simulator(self):
+        from app.services.conversation_simulator import SimulatorRefused, run_scenario
+        from app.tools.simulate import main
+
         store = MemoryRedis()
-        store.set("dedupe:17351180618281234", "keep")
-        store.set("msg:98061828", "keep")
-        store.set("convo_queue_8061828", "drop")
-        store.set("lock:session:+60000000123", "drop")
-        purge_synthetic_identity("+60000000123", 8061828, store)
-        self.assertEqual(store.get("dedupe:17351180618281234"), "keep")
-        self.assertEqual(store.get("msg:98061828"), "keep")
-        self.assertIsNone(store.get("convo_queue_8061828"))
-        self.assertIsNone(store.get("lock:session:+60000000123"))
+        for env in (
+            {"ENVIRONMENT": "production", "SIMULATOR_ENABLED": "1"},
+            {"ENVIRONMENT": "staging", "SIMULATOR_ENABLED": "0"},
+        ):
+            with self.subTest(env=env), __import__("unittest.mock").mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(SimulatorRefused):
+                    purge_synthetic_identity("+60000000123", 8012345, store)
+                with self.assertRaises(SimulatorRefused):
+                    run_scenario({"name": "nope", "turns": []}, redis_client=store)
+                self.assertEqual(main(["--scenario", "/tmp/does-not-matter.yaml"]), 2)
 
     def test_budget_numerals(self):
         cases = {

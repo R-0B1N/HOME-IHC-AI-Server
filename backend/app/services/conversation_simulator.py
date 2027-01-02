@@ -83,13 +83,25 @@ class SimClock:
         self.now += float(minutes) * 60
 
 
+def _configured_environments() -> List[str]:
+    names = []
+    for key in ("ENVIRONMENT", "APP_ENV", "ENV"):
+        value = os.getenv(key, "").strip().lower()
+        if value:
+            names.append(value)
+    return names
+
+
 def simulator_enabled() -> bool:
-    """On only when ENVIRONMENT=staging. The flag itself defaults on in that case."""
-    if os.getenv("ENVIRONMENT", "").strip().lower() != "staging":
+    """On only in staging or dev. Any production marker refuses the simulator."""
+    names = _configured_environments()
+    if any(name == "production" for name in names):
+        return False
+    if not any(name in {"staging", "dev", "development"} for name in names):
         return False
     raw = os.getenv("SIMULATOR_ENABLED")
     if raw is None or str(raw).strip() == "":
-        return True
+        return "staging" in names
     return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
@@ -216,29 +228,57 @@ def _is_synthetic_identity(phone: str, conversation_id: Any) -> bool:
     return bool(_SYNTHETIC_PHONE.match(str(phone or ""))) and conv >= MIN_CONVERSATION_ID
 
 
-def _scan_delete(client, needles: List[str]) -> None:
-    if client is None or not hasattr(client, "scan_iter"):
+def simulator_purge_keys(phone: str, conversation_id: Any) -> List[str]:
+    """Exact Redis keys written for one synthetic phone and conversation."""
+    conv = str(int(conversation_id))
+    bare = str(phone or "").lstrip("+")
+    keys = [
+        f"convo_queue_{conv}",
+        f"convo_active_{conv}",
+        f"convo_processing_{conv}",
+        f"convo_reset_at_{conv}",
+        f"human_active:{conv}",
+        f"human_pause_noted:{conv}",
+        f"outbound_blocked:{conv}",
+        f"undeliverable_alerted:{conv}:131026",
+        f"sim_now:{conv}",
+        _transcript_key(int(conv)),
+        f"session:{phone}",
+        f"session:{bare}",
+        f"lock:session:{phone}",
+        f"lock:session:{bare}",
+        f"lock:contact-merge:{phone}",
+        f"lock:contact-merge:{bare}",
+    ]
+    return list(dict.fromkeys(keys))
+
+
+def _delete_exact(client, keys: List[str]) -> None:
+    if client is None:
         return
-    seen = set()
-    for needle in needles:
-        if not needle:
+    for key in keys:
+        try:
+            client.delete(key)
+        except Exception:
+            pass
+
+
+def _delete_prefixed(client, prefix: str) -> None:
+    """Delete keys that start with prefix. The SCAN pattern is anchored at the key start."""
+    if client is None or not prefix or not hasattr(client, "scan_iter"):
+        return
+    try:
+        found = list(client.scan_iter(match=f"{prefix}*", count=200))
+    except Exception:
+        return
+    for key in found:
+        text = key.decode("utf-8", errors="ignore") if isinstance(key, bytes) else str(key)
+        if not text.startswith(prefix):
             continue
         try:
-            keys = list(client.scan_iter(match=f"*{needle}*", count=200))
+            client.delete(key)
         except Exception:
-            continue
-        token = re.compile(rf"(^|[^0-9]){re.escape(str(needle))}([^0-9]|$)")
-        for key in keys:
-            text = key.decode("utf-8", errors="ignore") if isinstance(key, bytes) else str(key)
-            if text in seen or text == _RECENT_IDENTITIES_KEY or text.startswith("sim_contact:"):
-                continue
-            if not token.search(text):
-                continue
-            seen.add(text)
-            try:
-                client.delete(key)
-            except Exception:
-                pass
+            pass
 
 
 def purge_synthetic_identity(phone: str, conversation_id: Any, store=None) -> None:
@@ -248,13 +288,18 @@ def purge_synthetic_identity(phone: str, conversation_id: Any, store=None) -> No
     conversation id below 8000000.
     """
     phone = str(phone or "")
+    if not simulator_enabled():
+        logger = __import__("logging").getLogger(__name__)
+        logger.error("Refusing simulator purge outside staging/dev or with SIMULATOR_ENABLED off")
+        raise SimulatorRefused(
+            "Simulator purge refused. ENVIRONMENT must be staging or dev, and SIMULATOR_ENABLED must be on."
+        )
     if not _is_synthetic_identity(phone, conversation_id):
         raise SimulatorInputError(
             "Refusing to purge a non-synthetic phone or a conversation id below 8000000."
         )
     conv = str(int(conversation_id))
-    bare = phone.lstrip("+")
-    needles = [phone, bare, conv]
+    exact = simulator_purge_keys(phone, conv)
     clients = [store]
     try:
         from app.services.session_manager import redis_client as session_redis
@@ -275,7 +320,9 @@ def purge_synthetic_identity(phone: str, conversation_id: Any, store=None) -> No
     except Exception:
         pass
     for client in clients:
-        _scan_delete(client, needles)
+        _delete_exact(client, exact)
+        _delete_prefixed(client, f"convo_reply_once_{conv}_")
+        _delete_prefixed(client, f"convo_error_fallback_{conv}_")
     try:
         from app.services.session_manager import SessionManager
 
