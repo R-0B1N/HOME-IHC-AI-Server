@@ -918,11 +918,7 @@ def _lead_fields(phone: str) -> Dict[str, Any]:
         collected = {}
     answers = collected.get("tenant_answers") if isinstance(collected.get("tenant_answers"), dict) else {}
     return {
-        "category": (
-            session.get("persona_locked")
-            or collected.get("customer_category")
-            or session.get("current_agent")
-        ),
+        "category": session.get("persona_locked") or None,
         "location": collected.get("location") or collected.get("buyer_location"),
         "property_type": collected.get("property_type") or collected.get("buyer_property_type"),
         "budget": (
