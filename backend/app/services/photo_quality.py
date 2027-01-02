@@ -208,6 +208,14 @@ def apply_style_contract(
     raw = text.strip()
     if "mecard.my" in raw or "Personal Buyer" in raw or "Pembeli Peribadi" in raw or "digital name card" in raw.lower():
         return raw
+    if re.search(
+        r"here are matching listings|berikut ialah hartanah yang sepadan|以下是符合的房产|"
+        r"i do not have a matching listing|saya belum ada hartanah|暂时没有",
+        raw,
+        re.IGNORECASE,
+    ):
+        # A listing answer is longer than the chat cap. Keep its closing question.
+        return raw
     if not first_contact:
         raw = _LEADING_GREETING.sub("", raw).strip()
     parts = [part.strip() for part in _SENTENCE_SPLIT.split(raw) if part.strip()]

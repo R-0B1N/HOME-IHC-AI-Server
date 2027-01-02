@@ -522,7 +522,39 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         _sim_event("empty_reply_fallback")
     if _reply_needs_photo_ack(reply, photo_ack, "en" if asked_english else language):
         reply = photo_ack
+    if not photo_ack:
+        reply = ensure_listing_closing_question(reply, session, "en" if asked_english else language)
     return reply
+
+
+def ensure_listing_closing_question(text: str, session: Optional[dict] = None, language: str = "en") -> str:
+    """Every listing reply ends with exactly one next question."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    if not reply or session.get("handover_event_fired"):
+        return reply
+    if not re.search(
+        r"here are matching listings|berikut ialah hartanah yang sepadan|以下是符合的房产|"
+        r"i do not have a matching listing|saya belum ada hartanah|暂时没有",
+        reply,
+        re.IGNORECASE,
+    ):
+        return reply
+    if (reply.endswith("?") or reply.endswith("？")) and reply.count("?") + reply.count("？") == 1:
+        return reply
+    body = re.sub(r"[^.。!！]*[?？]\s*$", "", reply).strip() or reply
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(collected.get("customer_category") or "buyer")
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    from app.services.qualification_questions import next_qualification_question
+    from app.services.agent_logic import LISTING_SELECTOR_QUESTION
+
+    key, question = next_qualification_question(role, collected, lang, last_key=None, advance=False)
+    if not question:
+        question = LISTING_SELECTOR_QUESTION.get(lang, LISTING_SELECTOR_QUESTION["en"])
+        key = "listing_choice"
+    session["last_asked_field"] = key
+    return f"{body} {question}".strip()
 
 
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:

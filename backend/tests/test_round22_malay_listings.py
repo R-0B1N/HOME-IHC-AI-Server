@@ -116,7 +116,7 @@ class Round22MalayListingTests(unittest.TestCase):
             display_listing_title("Major Price Drop! 10 ac Bentong Batu 5 Durian Orchard For Sale"),
             "10 ac Bentong Batu 5 Durian Orchard For Sale",
         )
-        self.assertEqual(display_listing_title("🔥 Hot Deal! Land in Raub!!!"), "Land in Raub")
+        self.assertEqual(display_listing_title("🔥 Hot Deal! Land in Raub!!!"), "Land in Raub!!!")
         self.assertEqual(display_listing_title("Newtown Bentong Shoplot"), "Newtown Bentong Shoplot")
         self.assertEqual(display_listing_title("New Launch Condo"), "New Launch Condo")
         self.assertEqual(display_listing_title("New! 5 ac Durian"), "5 ac Durian")

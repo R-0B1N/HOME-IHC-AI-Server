@@ -37,6 +37,10 @@ intake:
       en: "What is your budget?"
       ms: "Berapakah bajet anda?"
       zh: "您的预算是多少？"
+    listing_choice:
+      en: "Which listing interests you, or would you like to arrange a viewing?"
+      ms: "Hartanah yang mana satu menarik minat anda, atau anda mahu atur lawatan?"
+      zh: "您对哪一间房产有兴趣，还是想安排看房？"
   tenant:
     listing_link:
       en: "Do you have a property link or screenshot to send?"
