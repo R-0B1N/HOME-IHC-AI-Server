@@ -57,6 +57,16 @@ def _python_triples() -> Iterable[Dict[str, str]]:
         "ms": "Kawasan mana yang anda minati?",
         "zh": "您想看哪个地区？",
     }
+    yield {
+        "en": "Here are matching listings:",
+        "ms": "Berikut ialah hartanah yang sepadan:",
+        "zh": "以下是符合的房产：",
+    }
+    yield {
+        "en": "I do not have a matching listing in",
+        "ms": "Saya belum ada hartanah yang sepadan di",
+        "zh": "我这边暂时没有",
+    }
     for role in ("buyer", "seller", "landlord", "tenant", "agent"):
         for step in _steps_for(role, {}):
             yield {lang: step.get(lang) or "" for lang in ("en", "ms", "zh")}
