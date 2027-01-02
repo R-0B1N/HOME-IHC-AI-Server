@@ -400,6 +400,19 @@ def category_evidence(text: str) -> Optional[str]:
     )
     if search_buy and not rent_words:
         return "buyer"
+    price_words = re.search(
+        r"\b(?:budget|bajet|harga|murah|cheap|price)\b|预算|便宜",
+        raw,
+        re.IGNORECASE,
+    )
+    property_noun = re.search(
+        r"\b(?:land|tanah|house|rumah|shop|kedai|lot|orchard|agricultural)\b|地|房|店",
+        raw,
+        re.IGNORECASE,
+    )
+    owned = re.search(r"\b(?:saya punya|milik saya|tanah saya|rumah saya)\b", raw, re.IGNORECASE)
+    if price_words and property_noun and not rent_words and not owned:
+        return "buyer"
     if is_explicit_buy(raw) or re.search(
         r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家"
         r"|\buntuk dijual\b|\bfor sale\b|asking price|harga jualan"

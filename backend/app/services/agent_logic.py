@@ -1878,6 +1878,16 @@ def _lock_explicit_persona(session: dict, collected: dict, text: str, explicit_c
         locked = "tenant"
     if locked in {"buyer", "seller", "landlord", "tenant", "agent"}:
         if evidence and evidence != locked:
+            from app.services.role_contract import is_explicit_buy
+
+            inferred_buyer = (
+                evidence == "buyer"
+                and not is_explicit_buy(text)
+                and not re.search(r"looking for|searching for|\bcari\b|\bnak\b|\bmahu\b|找|想要|\bbuy\b|\bbeli\b", text or "", re.IGNORECASE)
+            )
+            if inferred_buyer:
+                _apply_persona(session, collected, locked)
+                return
             _apply_persona(session, collected, evidence)
             return
         _apply_persona(session, collected, locked)
@@ -2999,7 +3009,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         response_text = "The assigned agent will contact you as soon as possible."
 
     # Step 3: Qualified Handover Detection (sufficient information gathered)
-    current_role = (collected_data.get("customer_category") or session.get("persona_locked") or "").lower()
+    current_role = str(session.get("persona_locked") or "").lower()
     is_qualified_lead = False
     if current_role == "buyer":
         has_loc = bool(collected_data.get("buyer_location") or collected_data.get("location"))

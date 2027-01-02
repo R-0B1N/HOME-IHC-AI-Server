@@ -625,14 +625,19 @@ def _card_followup_question(session: dict, language: str) -> str:
 
     lang = language if language in {"en", "ms", "zh"} else "en"
     last_key = session.get("last_asked_field")
+    counts = session.setdefault("question_ask_counts", {})
     if last_key:
         for step in _steps_for(role, collected):
             if step["key"] == last_key and not step["met"](collected):
                 question = step.get(lang) or step.get("en") or ""
-                if question:
+                asked = int(counts.get(last_key) or 0)
+                if question and asked < 2:
+                    counts[last_key] = asked + 1
                     return question
+                break
     key, question = next_qualification_question(role, collected, lang, last_key=last_key, advance=False)
-    if question:
+    if question and int(counts.get(key) or 0) < 2:
+        counts[key] = int(counts.get(key) or 0) + 1
         session["last_asked_field"] = key
         return question
     return ""
@@ -672,7 +677,7 @@ def tenant_budget_invariant(text: str, session: Optional[dict] = None, turn_text
         role = str(category_evidence(turn_text) or "").strip().lower()
     if role not in {"tenant", "renter"}:
         return reply
-    if not re.search(r"budget|bajet|预算|rental budget|monthly rental", reply, re.IGNORECASE):
+    if not re.search(r"budget|bajet|预算|rental budget|monthly rental", reply, re.IGNORECASE) and not _reply_shows_listing(reply):
         return reply
     return ensure_tenant_step_reply(reply, session, session.get("language") or "en", turn_text)
 
@@ -738,16 +743,59 @@ def ensure_tenant_step_reply(text: str, session: Optional[dict] = None, language
         reply,
         re.IGNORECASE,
     ))
-    shows_listing = bool(re.search(
-        r"here are matching listings|berikut ialah hartanah|以下是符合的房产|RM\s*\d|"
-        r"semi-d|taman mutiara|for rent",
-        reply,
-        re.IGNORECASE,
-    ))
+    shows_listing = _reply_shows_listing(reply)
     if asks_budget or shows_listing or question not in reply:
         session["last_asked_field"] = key
+        kept = _kept_customer_answer(reply, turn_text, lang)
+        if kept:
+            return f"{kept} {question}".strip()
         return question
     return reply
+
+
+def _reply_shows_listing(reply: str) -> bool:
+    return bool(re.search(
+        r"here are matching listings|berikut ialah hartanah|以下是符合的房产|以下是|"
+        r"RM\s*\d|semi-d|taman mutiara|for rent|"
+        r"目前在.{0,24}有|"
+        r"(?:店面|店屋|单位|房子|转角店).{0,40}出租|"
+        r"出租.{0,40}(?:店面|店屋|单位|房子|Prime Spot|Bentong Prima)",
+        reply or "",
+        re.IGNORECASE,
+    ))
+
+
+def _customer_asked_question(turn_text: str) -> bool:
+    turn = str(turn_text or "")
+    if "?" in turn or "？" in turn:
+        return True
+    return bool(re.search(
+        r"\b(?:is|are|does|do|can|could|berapa|ada)\b|吗|呢|多少",
+        turn,
+        re.IGNORECASE,
+    ))
+
+
+def _kept_customer_answer(reply: str, turn_text: str, language: str) -> str:
+    """Keep a short answer to the customer's question, without a budget ask or a listing line."""
+    if not _customer_asked_question(turn_text):
+        return ""
+    sentences = [part.strip() for part in re.split(r"(?<=[?？.。!！])\s+", str(reply or "")) if part.strip()]
+    kept = []
+    for sentence in sentences:
+        if "?" in sentence or "？" in sentence:
+            continue
+        if re.search(r"budget|bajet|预算", sentence, re.IGNORECASE) or _reply_shows_listing(sentence):
+            continue
+        kept.append(sentence)
+        if len(kept) == 2:
+            break
+    if kept:
+        return " ".join(kept)
+    return {
+        "ms": "Soalan yang baik, pasukan akan sahkan perkara itu untuk anda.",
+        "zh": "这个问题很好，团队会为您确认。",
+    }.get(language, "Good question, the team will confirm that for you.")
 
 
 def enforce_signed_line_invariant(text: str, session: Optional[dict] = None) -> str:
@@ -2313,7 +2361,8 @@ class ConversationQueueProcessor:
                 # hot lead. Conv 234 stays closed. A later turn with the same flags
                 # stays closed too.
                 reason = agent_result.get("handover_reason")
-                contract_ok = hot_lead_qualified(intent, collected, final_prompt_text)
+                locked_role = str(session.get("persona_locked") or "").strip().lower()
+                contract_ok = hot_lead_qualified(locked_role or intent, collected, final_prompt_text)
                 if str(intent).strip().lower() in {"agent", "broker", "agent_inquiry"} and isinstance(collected, dict) and (
                     collected.get("company_name") or collected.get("ren_number")
                 ) and (
