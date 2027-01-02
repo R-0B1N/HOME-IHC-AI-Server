@@ -306,6 +306,10 @@ def is_explicit_seller_statement(text: str) -> bool:
         return False
     if _EXPLICIT_SELLER.search(raw):
         return True
+    if re.search(r"\b(?:saya punya|milik saya|tanah saya|rumah saya)\b", raw, re.IGNORECASE) and re.search(
+        r"\b(?:untuk dijual|for sale|dijual)\b", raw, re.IGNORECASE
+    ):
+        return True
     if phase0 and not (is_listing_question(raw) and not _PHASE0_SELLER.search(raw)):
         return True
     # "出售" as an offer, not "这间店出售吗" / "is this for sale?"
@@ -387,9 +391,19 @@ def category_evidence(text: str) -> Optional[str]:
             return None
         return "tenant"
     if is_explicit_buy(raw) or re.search(
-        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家",
+        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家"
+        r"|\buntuk dijual\b|\bfor sale\b|asking price|harga jualan"
+        r"|\b(?:nak|mahu)\b.{0,24}\btanah\b"
+        r"|卖吗|有没有卖",
         raw,
         re.IGNORECASE,
+    ):
+        return "buyer"
+    owned = re.search(r"\b(?:saya punya|milik saya|tanah saya|rumah saya)\b", raw, re.IGNORECASE)
+    if (
+        not owned
+        and re.search(r"\bharga\b", raw, re.IGNORECASE)
+        and re.search(r"\b(?:tanah|rumah|kedai|durian)\b", raw, re.IGNORECASE)
     ):
         return "buyer"
     return None

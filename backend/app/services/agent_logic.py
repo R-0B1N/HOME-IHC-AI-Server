@@ -1258,6 +1258,25 @@ def _town_was_stated(town: str, text: str) -> bool:
     return any(raw.lower() == item.lower() for item in stated_towns(text or ""))
 
 
+def _seed_legacy_persona_lock(session: dict, collected: dict) -> None:
+    """A category stored before this turn becomes the persona lock when the lock is missing."""
+    if str(session.get("persona_locked") or "").strip():
+        return
+    lead_fields = session.get("lead_fields") if isinstance(session.get("lead_fields"), dict) else {}
+    prior = str(
+        (collected or {}).get("customer_category")
+        or lead_fields.get("category")
+        or lead_fields.get("customer_category")
+        or ""
+    ).strip().lower()
+    if prior not in {"buyer", "seller", "landlord", "tenant", "renter", "agent"}:
+        return
+    session["persona_locked"] = prior
+    if not str((collected or {}).get("customer_category") or "").strip():
+        collected["customer_category"] = prior
+    session["current_agent"] = "RENTER" if prior in {"tenant", "renter"} else prior.upper()
+
+
 def _location_is_usable(session: dict, town: str, text: str) -> bool:
     """A stored or customer-stated town may be searched. A town invented this turn may not."""
     raw = str(town or "").strip()
@@ -1313,6 +1332,7 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
     listings = filter_listings_for_enquiry(listings, criteria)
     listings = filter_listings_to_town(listings, town)
     listings = _rank_listings(listings, crop)
+    listings = filter_listings_to_town(listings, town)
     lines = []
     for item in listings[:3]:
         if not isinstance(item, dict):
@@ -1944,6 +1964,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     session["_category_before_turn"] = str(
         collected_data.get("customer_category") or session.get("current_agent") or ""
     ).strip().lower()
+    _seed_legacy_persona_lock(session, collected_data)
 
     # Language follows the customer's own words. A CJK vision note must not overwrite it.
     own_words = strip_vision_artifacts(actual_text)
@@ -2389,10 +2410,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             session["current_agent"] = "RENTER"
             session.setdefault("renter_track", {})["status"] = "active"
         else:
+            from app.services.role_contract import category_evidence
+
             buyer_track["status"] = "active"
             buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
-            session["current_agent"] = "BUYER"
-            collected_data["customer_category"] = "buyer"
+            if category_evidence(own_words or raw_text or "") == "buyer" or explicit_category == "buyer":
+                session["current_agent"] = "BUYER"
+                collected_data["customer_category"] = "buyer"
     elif turn_intent in ["agent_inquiry", "agent"] and re.search(
         r"\b(?:i(?:'m| am) an agent|agency|ren\s*\d+|ejen|broker)\b|中介|经纪",
         str(own_words or raw_text or ""),
@@ -2420,6 +2444,17 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if locked_now in {"buyer", "seller", "landlord", "tenant", "agent"}:
         collected_data["customer_category"] = "tenant" if locked_now == "tenant" else locked_now
         session["current_agent"] = "RENTER" if locked_now == "tenant" else locked_now.upper()
+    prior_category = str(session.get("_category_before_turn") or "").strip().lower()
+    if prior_category == "renter":
+        prior_category = "tenant"
+    if (
+        prior_category in {"buyer", "seller", "landlord", "tenant", "agent"}
+        and str(collected_data.get("customer_category") or "").strip().lower() != prior_category
+        and not session.get("persona_locked")
+    ):
+        # A category stored on an earlier turn stays, even when this turn repeats no role words.
+        collected_data["customer_category"] = prior_category
+        session["current_agent"] = "RENTER" if prior_category == "tenant" else prior_category.upper()
     if re.search(
         r"\b(?:listing|link|screenshot|saw your|this property|this land)\b|链接|截图",
         own_words or raw_text or "",
@@ -3140,7 +3175,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if mentioned and not any(town.lower() in allowed for town in mentioned):
                 continue
             kept_sentences.append(sentence)
-        response_text = " ".join(kept_sentences).strip()
+        dropped_reply = " ".join(kept_sentences).strip()
+        if dropped_reply != response_text:
+            session["reply_sentences_dropped"] = True
+        response_text = dropped_reply
 
     filled_questions = []
     if collected_data.get("budget") or collected_data.get("buyer_budget") or collected_data.get("buyer_budget_grounded"):
