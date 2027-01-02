@@ -123,6 +123,10 @@ class Round24RentLabelTownTests(unittest.TestCase):
             "有出租的房子吗",
             "Ada rumah untuk disewa di Bentong?",
             "saya nak sewa rumah",
+            "月租多少？",
+            "我想找月租1500以下的房子",
+            "我有预算要租房",
+            "我的朋友要租房",
         )
         for text in landlord:
             self.assertEqual(category_evidence(text), "landlord", text)

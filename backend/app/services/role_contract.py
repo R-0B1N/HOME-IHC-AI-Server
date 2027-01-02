@@ -148,13 +148,17 @@ _EXPLICIT_LANDLORD = re.compile(
     r"|\brumah saya\b.{0,30}(?:\b(?:nak|untuk)\s+)?(?:disewa(?:kan)?|sewa)\b"
     r"|\bsaya ada\b.{0,24}\b(?:rumah|kedai|hartanah)\b.{0,24}(?:\b(?:nak|untuk)\s+)?(?:disewa(?:kan)?|sewa)\b"
     r"|\b(?:saya punya|milik saya)\b.{0,40}\b(?:untuk )?disewa(?:kan)?\b"
-    r"|(?:我有|我的|我家).{0,12}(?:出租|租出去|要租|招租)"
+    r"|(?:我有|我的|我家).{0,12}(?:店屋|店面|公寓|单位|房子|房|屋|店|地).{0,12}(?:出租|租出去|招租)"
     r"|租出去"
     r"|招租"
-    r"|月租"
     r"|出租我"
     r"|我要出租"
     r")",
+    re.IGNORECASE,
+)
+
+_OWNER_RENT_STATEMENT = re.compile(
+    r"(?:房子|店屋|店面|单位|房)出租[，,。\s]*月租\s*(?:RM)?\d",
     re.IGNORECASE,
 )
 
@@ -327,7 +331,11 @@ def is_explicit_landlord(text: str) -> bool:
     raw = _clean(text)
     if not raw or re.search(r"\bsell\b|\bjual\b|出售", raw, re.IGNORECASE):
         return False
-    return bool(_EXPLICIT_LANDLORD.search(raw))
+    if _EXPLICIT_LANDLORD.search(raw):
+        return True
+    if re.search(r"吗|？|\?|多少", raw):
+        return False
+    return bool(_OWNER_RENT_STATEMENT.search(raw))
 
 
 def own_landlord_rent(text: str) -> Optional[str]:
