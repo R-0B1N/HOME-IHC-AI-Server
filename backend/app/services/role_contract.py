@@ -311,6 +311,47 @@ def own_landlord_rent(text: str) -> Optional[str]:
     return _money_near(text, _LANDLORD_RENT)
 
 
+def category_evidence(text: str) -> Optional[str]:
+    """
+    Category the customer's own words support.
+
+    A classifier label is not evidence. Landlord phrases win over a bare
+    rent/sewa/租 mention so 'rent out' is not read as a tenant request.
+    """
+    raw = _clean(text)
+    if not raw:
+        return None
+    try:
+        from app.services.customer_classification import is_explicit_agent
+
+        if is_explicit_agent(raw):
+            return "agent"
+    except Exception:
+        pass
+    if is_explicit_landlord(raw) or re.search(
+        r"\brent out\b|\bnak sewakan\b|我要出租|想出租",
+        raw,
+        re.IGNORECASE,
+    ):
+        return "landlord"
+    if is_explicit_seller_statement(raw):
+        return "seller"
+    listing = is_listing_question(raw) or bool(re.search(r"租金|多少钱|how much", raw, re.IGNORECASE))
+    if is_explicit_renter(raw) or (
+        not listing and re.search(r"\brent\b|\bsewa\b|租|\blooking to rent\b", raw, re.IGNORECASE)
+    ):
+        if re.search(r"\bis it for rent\b|\bfor rent\s*\?", raw, re.IGNORECASE) and not is_explicit_renter(raw):
+            return None
+        return "tenant"
+    if is_explicit_buy(raw) or re.search(
+        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家",
+        raw,
+        re.IGNORECASE,
+    ):
+        return "buyer"
+    return None
+
+
 def is_explicit_renter(text: str) -> bool:
     """The customer wants to rent a place. 'Is it for rent?' is a listing question."""
     raw = _clean(text)

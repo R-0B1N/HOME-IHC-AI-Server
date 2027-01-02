@@ -957,11 +957,13 @@ class ConversationQueueProcessor:
 
         existing = self.redis_client.get(lock_key)
         existing_id = existing.decode("utf-8") if isinstance(existing, bytes) else (existing or "")
+        self._fetch_skip_reason = ""
         if existing_id and existing_id != task_id:
             logger.info(
                 "Conversation %s is already being processed. Skipping.",
                 conversation_id,
             )
+            self._fetch_skip_reason = "processing_lock"
             return None
         if not existing_id:
             locked = self.redis_client.set(lock_key, task_id, nx=True, ex=300)
@@ -970,6 +972,7 @@ class ConversationQueueProcessor:
                     "Conversation %s processing lock was taken concurrently. Skipping.",
                     conversation_id,
                 )
+                self._fetch_skip_reason = "processing_lock"
                 return None
         else:
             try:
@@ -1039,6 +1042,8 @@ class ConversationQueueProcessor:
             "empty aggregated input",
             "attachment download failed",
             "human_takeover_pause",
+            "outbound_blocked",
+            "reply_claimed",
         }:
             return True
         return False
@@ -2306,7 +2311,7 @@ class ConversationQueueProcessor:
                 toggle_typing_status(conversation_id, "off")
             except Exception:
                 pass
-            return
+            return "outbound_blocked"
 
         from app.services.human_takeover import human_pause_active, note_pause_once
 
@@ -2338,7 +2343,7 @@ class ConversationQueueProcessor:
                 toggle_typing_status(conversation_id, "off")
             except Exception:
                 pass
-            return
+            return "reply_claimed"
 
         # 1. Transcoded images
         if images_to_send:
@@ -2613,7 +2618,8 @@ class ConversationQueueProcessor:
         # 3. Message batching
         messages = self.fetch_queued_messages(conversation_id)
         if not messages:
-            return {"status": "skipped", "reason": "empty queue"}
+            reason = getattr(self, "_fetch_skip_reason", "") or "empty queue"
+            return {"status": "skipped", "reason": reason}
 
         from app.services.human_takeover import human_pause_active, note_pause_once
 
@@ -2957,7 +2963,6 @@ class ConversationQueueProcessor:
         if dispatch_result == "paused":
             self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
-
         # 11. State and priority persistence
         assignee_email = agent_result.get("assignee_email")
         self.persist_state_and_labels(
@@ -2984,6 +2989,8 @@ class ConversationQueueProcessor:
         )
 
         self.acknowledge_fetched_batch()
+        if dispatch_result in {"outbound_blocked", "reply_claimed"}:
+            return {"status": "skipped", "reason": dispatch_result, "conversation_id": conversation_id}
         return {
             "status": "success",
             "conversation_id": conversation_id,

@@ -549,6 +549,12 @@ def explicit_role_from_statement(text: str) -> Optional[str]:
         return "landlord"
     if is_explicit_agent(raw):
         return "agent"
+    if re.search(
+        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家",
+        raw,
+        re.IGNORECASE,
+    ):
+        return "buyer"
     assessment = assess_turn(raw, None)
     role = assessment.get("role")
     if role == "seller":

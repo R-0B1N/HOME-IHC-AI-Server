@@ -35,6 +35,16 @@ def mark_outbound_blocked(conversation_id: Any) -> None:
         logger.warning("Could not store outbound block for %s: %s", conversation_id, exc)
 
 
+def clear_outbound_blocked(conversation_id: Any) -> None:
+    """Drop a conversation block. Used to isolate a fresh simulator run."""
+    if conversation_id in (None, ""):
+        return
+    try:
+        _client().delete(block_key(conversation_id))
+    except Exception as exc:
+        logger.warning("Could not clear outbound block for %s: %s", conversation_id, exc)
+
+
 def is_outbound_blocked(conversation_id: Any) -> bool:
     if conversation_id in (None, ""):
         return False
