@@ -942,9 +942,20 @@ def customer_sign_reply(
 
 _CROP_WORDS = (
     ("durian", ("durian", "榴莲")),
+    ("palm", ("palm oil", "kelapa sawit", "sawit", "油棕")),
     ("rubber", ("rubber", "getah", "橡胶")),
     ("agricultural", ("agricultural", "pertanian", "农业")),
     ("residential", ("residential", "house", "rumah", "住宅")),
+)
+LISTING_SELECTOR_QUESTION = {
+    "en": "Which listing interests you, or would you like to arrange a viewing?",
+    "ms": "Hartanah yang mana satu menarik minat anda, atau anda mahu atur lawatan?",
+    "zh": "您对哪一间房产有兴趣，还是想安排看房？",
+}
+_LISTING_REPLY = re.compile(
+    r"here are matching listings|berikut ialah hartanah yang sepadan|以下是符合的房产|"
+    r"i do not have a matching listing|saya belum ada hartanah|暂时没有",
+    re.IGNORECASE,
 )
 
 
@@ -979,7 +990,25 @@ def _rank_listings(listings: list, crop: str) -> list:
 
     ranked = sorted(list(listings or []), key=score, reverse=True)
     matched = [item for item in ranked if score(item)]
-    return matched or ranked
+    if matched:
+        return matched
+    kept = []
+    for item in ranked:
+        if not isinstance(item, dict):
+            continue
+        blob = " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "property_type_sub", "property_category")
+        ).lower()
+        conflict = any(
+            other != crop
+            and other not in {"agricultural", "residential"}
+            and any(word in blob for word in other_words)
+            for other, other_words in _CROP_WORDS
+        )
+        if not conflict:
+            kept.append(item)
+    return kept
 
 
 _SUBTYPE_MS = (
@@ -1099,33 +1128,44 @@ def _zh_town(town: str) -> str:
     return _ZH_TOWNS.get(str(town or "").strip().lower(), town)
 
 
-_MARKETING_PREFIX = re.compile(
-    r"^(?:"
-    r"(?:major\s+price\s+drop|price\s+drop|hot\s+deal|urgent\s+sale|"
-    r"below\s+market|must\s+sell)\b(?:\s+|[!！.。:：\-–—,，;|*~]+)\s*"
-    r"|new\b[!！]+\s*"
-    r")",
-    re.IGNORECASE,
+_MARKETING_PHRASES = (
+    "Major Price Drop!",
+    "Below Market Value!",
+    "Below Market!",
+    "Price Drop!",
+    "Hot Deal!!",
+    "Hot Deal!",
+    "Urgent Sale!",
+    "Must Sell!",
+    "New!",
 )
-_TITLE_DEBRIS = re.compile(
-    r"^(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+"
-    r"|(?:[\s!！.。:：\-–—,，;|*~]|[\U0001F300-\U0001FAFF\u2600-\u27BF])+$"
+_LEADING_TITLE_DECOR = re.compile(
+    r"^(?:[\s\U0001F300-\U0001FAFF\u2600-\u27BF])+"
 )
 
 
 def display_listing_title(title: str) -> str:
-    """Strip marketing prefixes and leftover punctuation from a displayed title.
+    """Remove an allow-listed marketing phrase from the start of a displayed title.
 
+    Matching is case-insensitive and only at the start, after optional leading
+    emoji or whitespace. Trailing characters and the middle of the title stay.
     The stored listing title is left unchanged.
     """
-    cleaned = str(title or "").strip()
-    cleaned = _TITLE_DEBRIS.sub("", cleaned).strip()
+    original = str(title or "")
+    cleaned = original.strip()
+    if not cleaned:
+        return original
     previous = None
     while cleaned and cleaned != previous:
         previous = cleaned
-        cleaned = _MARKETING_PREFIX.sub("", cleaned).strip()
-        cleaned = _TITLE_DEBRIS.sub("", cleaned).strip()
-    return cleaned
+        cleaned = _LEADING_TITLE_DECOR.sub("", cleaned)
+        lowered = cleaned.lower()
+        matched = next((phrase for phrase in _MARKETING_PHRASES if lowered.startswith(phrase.lower())), "")
+        if not matched:
+            break
+        cleaned = cleaned[len(matched):].lstrip()
+    cleaned = cleaned.strip()
+    return cleaned or original.strip()
 
 
 def _listing_line(item: dict, language: str, town: str) -> str:
@@ -1141,7 +1181,12 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     acre_bit = ""
     if acres not in (None, ""):
         acre_bit = f"{float(acres):g}"
-    price_bit = f"RM{int(float(price)):,}" if price not in (None, "") else ""
+    price_bit = ""
+    try:
+        if price not in (None, "") and float(price) > 0:
+            price_bit = f"RM{int(float(price)):,}"
+    except (TypeError, ValueError):
+        price_bit = ""
     if language == "ms":
         bits = [part for part in (
             f"{kind_ms or 'Hartanah'}",
@@ -1171,10 +1216,23 @@ def _listing_line(item: dict, language: str, town: str) -> str:
 def _deterministic_listing_reply(collected: dict, language: str, session: dict) -> str:
     """Named listings for a known town, then exactly one next intake question."""
     town = str(collected.get("location") or collected.get("buyer_location") or "").strip()
-    if not town:
+    said = " ".join(
+        str(part or "")
+        for part in (session.get("last_customer_text"), session.get("conversation_history"))
+    )
+    grounded = [str(item) for item in (session.get("grounded_towns") or [])]
+    if not town or (grounded and town not in grounded and town.lower() not in {item.lower() for item in grounded}):
+        return ""
+    if not grounded and said and town.lower() not in said.lower() and town not in stated_towns(said):
         return ""
     crop = _listing_crop(collected, session)
-    criteria = {"location": town, "query_text": session.get("last_customer_text") or "", "raw_text": session.get("last_customer_text") or ""}
+    criteria = {
+        "location": town,
+        "query_text": session.get("last_customer_text") or "",
+        "raw_text": session.get("last_customer_text") or "",
+        "transaction": "sale",
+        "role": "buyer",
+    }
     ptype = collected.get("property_type") or collected.get("buyer_property_type") or crop
     if crop in {"durian", "rubber"}:
         criteria["property_type"] = crop
@@ -1189,6 +1247,9 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
             listings = search_properties({"location": town, "query_text": crop, "raw_text": session.get("last_customer_text") or ""}, limit=8) or []
         except Exception:
             listings = []
+    from app.services.db_services import filter_listings_for_enquiry
+
+    listings = filter_listings_for_enquiry(listings, criteria)
     listings = _rank_listings(listings, crop)
     lines = []
     for item in listings[:3]:
@@ -1224,12 +1285,13 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
     if not question and not (collected.get("budget") or collected.get("buyer_budget") or collected.get("buyer_budget_grounded")):
         question = {"ms": "Berapakah bajet anda?", "zh": "您的预算是多少？"}.get(language or "en", "What is your budget?")
         key = "budget"
-    if question:
-        session["last_asked_field"] = key
-        session["qualification_last_key"] = key
-        session["qualification_active"] = True
-        return f"{lead} {question}".strip()
-    return lead
+    if not question:
+        question = LISTING_SELECTOR_QUESTION.get(language or "en", LISTING_SELECTOR_QUESTION["en"])
+        key = "listing_choice"
+    session["last_asked_field"] = key
+    session["qualification_last_key"] = key
+    session["qualification_active"] = True
+    return f"{lead} {question}".strip()
 
 
 def listing_reply_for_customer_words(
@@ -1808,6 +1870,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     actual_text = (text or raw_text or "").strip()
     raw_text = actual_text
     session["last_customer_text"] = raw_text
+    said_towns_now = stated_towns(raw_text)
+    if said_towns_now:
+        grounded = list(session.get("grounded_towns") or [])
+        for town_name in said_towns_now:
+            if town_name not in grounded:
+                grounded.append(town_name)
+        session["grounded_towns"] = grounded
     collected_data = session.setdefault("collected_data", {})
     session["_category_before_turn"] = str(
         collected_data.get("customer_category") or session.get("current_agent") or ""
@@ -2540,15 +2609,34 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         session["interested_property"] = None
     elif not cached_prop:
         # Search DB for primary active criteria (1st Priority)
-        primary_crit = memory_context["primary_criteria"]
-        has_any_criteria = any(v for v in primary_crit.values() if v and str(v).lower() not in ["none", "null", ""])
-        if has_any_criteria:
-            available_properties = search_properties(primary_crit, limit=5)
+        primary_crit = dict(memory_context["primary_criteria"] or {})
+        known_town = str(primary_crit.get("location") or collected_data.get("location") or collected_data.get("buyer_location") or "").strip()
+        said_towns = stated_towns(own_words or raw_text)
+        grounded = [str(item) for item in (session.get("grounded_towns") or [])]
+        if known_town and grounded and known_town not in grounded and known_town.lower() not in {item.lower() for item in grounded}:
+            known_town = ""
+        elif known_town and not grounded and not said_towns:
+            known_town = ""
+        if not known_town and not said_towns:
+            available_properties = []
+            hybrid_properties = []
+        else:
+            primary_crit["location"] = known_town or (said_towns[0] if said_towns else primary_crit.get("location"))
+            primary_crit["role"] = collected_data.get("customer_category") or session.get("persona_locked") or ""
+            primary_crit["raw_text"] = own_words or raw_text or ""
+            primary_crit["transaction"] = "rent" if str(primary_crit["role"]).lower() in {"tenant", "renter"} else "sale"
+            has_any_criteria = any(v for v in primary_crit.values() if v and str(v).lower() not in ["none", "null", ""])
+            if has_any_criteria:
+                available_properties = search_properties(primary_crit, limit=5)
             
-        # Search DB for hybrid dual-purpose options (e.g. shop-house / rumah kedai) if applicable
-        if memory_context.get("hybrid_opportunity"):
-            hybrid_crit = memory_context.get("hybrid_criteria") or {"location": active_inq.get("location") or "Bentong", "is_hybrid": True}
-            hybrid_properties = search_properties(hybrid_crit, limit=3)
+            # Search DB for hybrid dual-purpose options (e.g. shop-house / rumah kedai) if applicable
+            if memory_context.get("hybrid_opportunity") and primary_crit.get("location"):
+                hybrid_crit = dict(memory_context.get("hybrid_criteria") or {})
+                hybrid_crit["location"] = primary_crit.get("location")
+                hybrid_crit["is_hybrid"] = True
+                hybrid_crit["transaction"] = primary_crit.get("transaction")
+                hybrid_crit["role"] = primary_crit.get("role")
+                hybrid_properties = search_properties(hybrid_crit, limit=3)
 
     # Record presented properties into session for memory & dashboard display
     all_presented = available_properties + hybrid_properties
@@ -2940,6 +3028,37 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         handover_promised = False
 
     customer_towns = stated_towns(own_words or raw_text)
+    known_location = str(collected_data.get("location") or collected_data.get("buyer_location") or "").strip()
+    grounded = [str(item) for item in (session.get("grounded_towns") or [])]
+    grounded_lower = {item.lower() for item in grounded}
+    location_stated = bool(
+        known_location
+        and (
+            known_location.lower() in grounded_lower
+            or known_location in grounded
+            or known_location.lower() in (own_words or raw_text or "").lower()
+            or known_location in customer_towns
+        )
+    )
+    if known_location and not location_stated:
+        collected_data.pop("location", None)
+        collected_data.pop("buyer_location", None)
+        known_location = ""
+    if not customer_towns and not known_location and not grounded and response_text and _LISTING_REPLY.search(response_text):
+        from app.services.qualification_questions import next_qualification_question
+
+        _key, area_question = next_qualification_question(
+            str(collected_data.get("customer_category") or "buyer"),
+            collected_data,
+            customer_lang or "en",
+            last_key=None,
+            advance=False,
+        )
+        response_text = area_question or {
+            "en": "Which area are you looking in?",
+            "ms": "Kawasan mana yang anda minati?",
+            "zh": "您想看哪个地区？",
+        }.get(customer_lang or "en", "Which area are you looking in?")
     if customer_towns and response_text:
         kept_sentences = []
         for sentence in re.split(r"(?<=[.!?])\s+", response_text):

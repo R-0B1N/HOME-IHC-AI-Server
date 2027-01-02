@@ -67,6 +67,9 @@ def _python_triples() -> Iterable[Dict[str, str]]:
         "ms": "Saya belum ada hartanah yang sepadan di",
         "zh": "我这边暂时没有",
     }
+    from app.services.agent_logic import LISTING_SELECTOR_QUESTION
+
+    yield dict(LISTING_SELECTOR_QUESTION)
     for role in ("buyer", "seller", "landlord", "tenant", "agent"):
         for step in _steps_for(role, {}):
             yield {lang: step.get(lang) or "" for lang in ("en", "ms", "zh")}

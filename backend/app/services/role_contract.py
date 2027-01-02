@@ -124,6 +124,7 @@ _EXPLICIT_BUY = re.compile(
     r"|\bi(?:'m| am) buying\b"
     r"|\bto buy\b"
     r"|\bnak beli\b"
+    r"|\bbeli\b"
     r"|\bsaya (?:nak |hendak )?beli\b"
     r"|想买"
     r"|要买"

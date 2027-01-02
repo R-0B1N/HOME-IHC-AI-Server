@@ -619,6 +619,84 @@ def get_active_agents_and_employees() -> list:
         db.close()
 
 
+_RENT_TITLE = re.compile(r"for rent|untuk disewa|\bdisewa\b|出租|招租", re.IGNORECASE)
+_SALE_TITLE = re.compile(r"for sale|untuk dijual|\bdijual\b|出售", re.IGNORECASE)
+
+
+def _positive_amount(value) -> bool:
+    try:
+        return value is not None and value != "" and float(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def listing_offer(item: dict) -> str:
+    """sale, rent, both, or empty when the listing does not say."""
+    if not isinstance(item, dict):
+        return ""
+    status = str(item.get("status") or item.get("listing_status") or item.get("transaction") or "")
+    title = str(item.get("title") or "")
+    blob = f"{status} {title}"
+    rent = bool(_RENT_TITLE.search(blob) or re.search(r"for rent", status, re.IGNORECASE))
+    sale = bool(_SALE_TITLE.search(blob) or re.search(r"for sale", status, re.IGNORECASE))
+    if rent and sale:
+        return "both"
+    if rent:
+        return "rent"
+    if sale:
+        return "sale"
+    return ""
+
+
+def wanted_listing_transaction(criteria: dict) -> str:
+    criteria = criteria if isinstance(criteria, dict) else {}
+    explicit = str(criteria.get("transaction") or "").strip().lower()
+    if explicit in {"sale", "rent"}:
+        return explicit
+    role = str(criteria.get("role") or criteria.get("customer_category") or "").strip().lower()
+    if role in {"tenant", "renter"}:
+        return "rent"
+    if role in {"buyer", "sale"}:
+        return "sale"
+    blob = " ".join(str(criteria.get(key) or "") for key in ("query_text", "raw_text", "enquiry")).lower()
+    if re.search(r"\b(?:rent|sewa|tenant)\b|租", blob) and not re.search(r"\b(?:buy|beli|sale|jual)\b|买", blob):
+        return "rent"
+    if re.search(r"\b(?:buy|beli|buyer|sale)\b|买", blob):
+        return "sale"
+    return ""
+
+
+def filter_listings_for_enquiry(listings: list, criteria: dict) -> list:
+    """Keep listings that match sale/rent intent and have a usable price.
+
+    Buyer searches skip a listing whose sale price is missing or not above zero.
+    """
+    wanted = wanted_listing_transaction(criteria or {})
+    kept = []
+    for item in listings or []:
+        if not isinstance(item, dict):
+            continue
+        offer = listing_offer(item)
+        if wanted == "sale" and offer == "rent":
+            continue
+        if wanted == "rent" and offer == "sale":
+            continue
+        if wanted == "rent":
+            if not (
+                _positive_amount(item.get("monthly_rental_income_myr"))
+                or _positive_amount(item.get("price"))
+                or _positive_amount(item.get("asking_price_myr"))
+            ):
+                continue
+        elif not (
+            _positive_amount(item.get("asking_price_myr"))
+            or _positive_amount(item.get("price"))
+        ):
+            continue
+        kept.append(item)
+    return kept
+
+
 def search_properties(criteria: dict, limit: int = 10) -> list:
     """
     Search the Property table based on extracted criteria (location, property_type, max_price).
@@ -763,12 +841,14 @@ def search_properties(criteria: dict, limit: int = 10) -> list:
         if not vector_ordered:
             query = query.order_by(Property.last_updated_at.desc())
 
-        results = query.limit(limit).all()
-        return [
+        results = query.limit(max(limit * 3, limit)).all()
+        found = [
             {
                 "id": str(p.id),
                 "title": p.title,
                 "price": p.asking_price_myr,
+                "asking_price_myr": p.asking_price_myr,
+                "monthly_rental_income_myr": p.monthly_rental_income_myr,
                 "city": p.city,
                 "state": p.state,
                 "acres": p.land_area_acres,
@@ -777,11 +857,13 @@ def search_properties(criteria: dict, limit: int = 10) -> list:
                 "property_category": p.property_category or [],
                 "power_supply_amp": p.power_supply_amp,
                 "status": p.listing_status,
+                "listing_status": p.listing_status,
                 "url": p.source_url or f"https://bentongland.com.my/land/{p.id}",
                 "image_urls": p.image_urls or []
             }
             for p in results
         ]
+        return filter_listings_for_enquiry(found, criteria or {})[:limit]
     except Exception as e:
         logger.error(f"Error searching properties: {e}")
         return []
