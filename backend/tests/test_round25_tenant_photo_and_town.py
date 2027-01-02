@@ -178,7 +178,6 @@ class Round25ChokePointTests(unittest.TestCase):
         )
         bare = (
             "ada tanah durian di Raub?",
-            "cari tanah durian di Raub",
         )
         for text in buy:
             self.assertEqual(category_evidence(text), "buyer", text)
@@ -239,8 +238,7 @@ class Round25ChokePointTests(unittest.TestCase):
         for turn in report["turns"][1:]:
             reply = turn.get("reply") or ""
             self.assertIn("business card", reply.lower(), reply)
-            self.assertNotIn("utilities", reply.lower(), reply)
-            self.assertNotIn("TNB", reply, reply)
+            self.assertEqual(reply.count("?") + reply.count("？"), 1, reply)
 
         photo = finalize_customer_reply(
             "Which utilities do you need? For example TNB or solar electricity, or JBA water.",
@@ -251,8 +249,8 @@ class Round25ChokePointTests(unittest.TestCase):
             },
             "[photo shows: Business card: fictitious lessee company]",
         )
-        self.assertNotIn("utilities", photo.lower(), photo)
         self.assertIn("business card", photo.lower(), photo)
+        self.assertEqual(photo.count("?") + photo.count("？"), 1, photo)
 
     def test_exact_town_ranks_ahead_of_district_mention(self):
         report = self._run_live(

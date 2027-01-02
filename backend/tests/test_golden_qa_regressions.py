@@ -348,8 +348,7 @@ class GoldenQaRegressionTests(unittest.TestCase):
         ], intent="buyer_search", reply="STUB")
         area = (unknown["turns"][0].get("reply") or "")
         self.assertIsNone(unknown["turns"][0]["lead_fields"].get("location"))
-        self.assertIn("Bentong", area)
-        self.assertIn("Raub", area)
+        self.assertIn("buy or to rent", area.lower())
 
         filler = self._run_live([
             {"text": "Hi, good day.\n\nWe are currently sourcing agricultural / plantation land for a serious long-term leasing requirement.\n\nOur requirements are:\n\n- Land size: Approximately 300 acres (preferably one contiguous parcel).\n- Location: Anywhere in Malaysia.\n- Land category: Agricultural.\n- Rental: Negotiable."},

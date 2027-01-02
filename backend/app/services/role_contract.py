@@ -390,6 +390,16 @@ def category_evidence(text: str) -> Optional[str]:
         ):
             return None
         return "tenant"
+    rent_words = re.search(r"\b(?:rent|rental|lease|leasing|sewa|sewaan|pajak)\b|租|出租|租房", raw, re.IGNORECASE)
+    search_buy = re.search(
+        r"(?:looking for|searching for|\blooking\b|\bwant\b|\bneed\b|interested in|\bcari\b|\bmencari\b|\bnak\b|\bmahu\b|找|想要)"
+        r".{0,48}"
+        r"(?:land|tanah|house|rumah|shop|kedai|lot|orchard|kebun|dusun|地|房|店)",
+        raw,
+        re.IGNORECASE,
+    )
+    if search_buy and not rent_words:
+        return "buyer"
     if is_explicit_buy(raw) or re.search(
         r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家"
         r"|\buntuk dijual\b|\bfor sale\b|asking price|harga jualan"
