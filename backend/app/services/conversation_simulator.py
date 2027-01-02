@@ -10,6 +10,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -153,6 +154,14 @@ class MemoryRedis:
     def llen(self, key):
         return len(self.lists.get(key, []))
 
+    def scan_iter(self, match=None, count=100):
+        import fnmatch
+
+        keys = list(self.values) + list(self.lists)
+        for key in keys:
+            if match is None or fnmatch.fnmatch(str(key), match):
+                yield key
+
 
 def simulated_phone(seed: int) -> str:
     """Reserved test numbers: +60000000 plus exactly three digits."""
@@ -194,83 +203,174 @@ def _save_registry(store, identity: Dict[str, Any]) -> None:
     )
 
 
-def _reset_fresh_run(identity: Dict[str, Any], store) -> None:
-    """Start a new simulator conversation with no leftover session, lock, or block."""
-    conversation_id = identity.get("conversation_id")
-    phone = str(identity.get("phone") or "")
-    if store is not None and conversation_id is not None:
-        for key in (
-            f"convo_queue_{conversation_id}",
-            f"convo_active_{conversation_id}",
-            f"convo_processing_{conversation_id}",
-            f"human_active:{conversation_id}",
-            f"human_pause_noted:{conversation_id}",
-            f"outbound_blocked:{conversation_id}",
-            f"sim_now:{conversation_id}",
-            _transcript_key(conversation_id),
-        ):
+_SYNTHETIC_PHONE = re.compile(r"^\+60000000\d{3}$")
+_RECENT_IDENTITIES_KEY = "sim_recent_identities"
+_RECENT_IDENTITY_LIMIT = 80
+
+
+def _is_synthetic_identity(phone: str, conversation_id: Any) -> bool:
+    try:
+        conv = int(conversation_id)
+    except (TypeError, ValueError):
+        return False
+    return bool(_SYNTHETIC_PHONE.match(str(phone or ""))) and conv >= MIN_CONVERSATION_ID
+
+
+def _scan_delete(client, needles: List[str]) -> None:
+    if client is None or not hasattr(client, "scan_iter"):
+        return
+    seen = set()
+    for needle in needles:
+        if not needle:
+            continue
+        try:
+            keys = list(client.scan_iter(match=f"*{needle}*", count=200))
+        except Exception:
+            continue
+        token = re.compile(rf"(^|[^0-9]){re.escape(str(needle))}([^0-9]|$)")
+        for key in keys:
+            text = key.decode("utf-8", errors="ignore") if isinstance(key, bytes) else str(key)
+            if text in seen or text == _RECENT_IDENTITIES_KEY or text.startswith("sim_contact:"):
+                continue
+            if not token.search(text):
+                continue
+            seen.add(text)
             try:
-                store.delete(key)
+                client.delete(key)
             except Exception:
                 pass
+
+
+def purge_synthetic_identity(phone: str, conversation_id: Any, store=None) -> None:
+    """Delete every simulator key and row for one synthetic phone and conversation.
+
+    Refuses any phone that is not +60000000 plus three digits, and any
+    conversation id below 8000000.
+    """
+    phone = str(phone or "")
+    if not _is_synthetic_identity(phone, conversation_id):
+        raise SimulatorInputError(
+            "Refusing to purge a non-synthetic phone or a conversation id below 8000000."
+        )
+    conv = str(int(conversation_id))
+    bare = phone.lstrip("+")
+    needles = [phone, bare, conv]
+    clients = [store]
+    try:
+        from app.services.session_manager import redis_client as session_redis
+
+        clients.append(session_redis)
+    except Exception:
+        pass
+    try:
+        from app.api.webhooks import redis_client as webhook_redis
+
+        clients.append(webhook_redis)
+    except Exception:
+        pass
+    try:
+        from app.services.outbound_block import _client
+
+        clients.append(_client())
+    except Exception:
+        pass
+    for client in clients:
+        _scan_delete(client, needles)
     try:
         from app.services.session_manager import SessionManager
 
-        if phone:
-            SessionManager.reset_session(phone)
+        SessionManager.reset_session(phone)
     except Exception:
         pass
-    try:
-        from app.services.outbound_block import clear_outbound_blocked
-
-        clear_outbound_blocked(conversation_id)
-    except Exception:
-        pass
-    if not phone.startswith("+60000000"):
-        return
     try:
         from sqlalchemy.orm.attributes import flag_modified
 
-        from app.db.models import Customer, SessionLocal
+        from app.db.models import (
+            AcknowledgementForm,
+            Customer,
+            InteractionLog,
+            Lead,
+            LeadIntent,
+            SessionLocal,
+            ViewingAppointment,
+        )
 
         db = SessionLocal()
         try:
             row = db.query(Customer).filter(Customer.id == phone).first()
-            if row is None:
-                return
-            meta = dict(row.metadata_json or {})
-            changed = False
-            for key in (
-                "outbound_blocked",
-                "nurture_stopped",
-                "undeliverable_code",
-                "classification_locked",
-                "locked_category",
-                "handover_completed",
-                "bypass_ai",
-                "manual_bypass_ai",
-            ):
-                if key in meta:
-                    meta.pop(key, None)
-                    changed = True
-            if changed:
-                row.metadata_json = meta
+            if row is not None:
+                row.metadata_json = {}
+                row.language = None
                 try:
                     flag_modified(row, "metadata_json")
                 except Exception:
                     pass
-                db.commit()
+            for model in (Lead, LeadIntent, InteractionLog, ViewingAppointment, AcknowledgementForm):
+                db.query(model).filter(model.customer_id == phone).delete(synchronize_session=False)
+            db.commit()
         finally:
             db.close()
     except Exception:
         pass
 
 
+def _remember_identity(store, phone: str, conversation_id: int) -> None:
+    if store is None:
+        return
+    try:
+        raw = store.get(_RECENT_IDENTITIES_KEY)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        recent = json.loads(raw) if raw else []
+        if not isinstance(recent, list):
+            recent = []
+    except Exception:
+        recent = []
+    recent.append({"phone": phone, "conversation_id": int(conversation_id)})
+    recent = recent[-_RECENT_IDENTITY_LIMIT:]
+    try:
+        store.set(_RECENT_IDENTITIES_KEY, json.dumps(recent))
+    except Exception:
+        pass
+
+
+def _recent_tokens(store) -> set:
+    if store is None:
+        return set()
+    try:
+        raw = store.get(_RECENT_IDENTITIES_KEY)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        recent = json.loads(raw) if raw else []
+    except Exception:
+        return set()
+    tokens = set()
+    for item in recent if isinstance(recent, list) else []:
+        if isinstance(item, dict):
+            tokens.add(str(item.get("phone") or ""))
+            tokens.add(str(item.get("conversation_id") or ""))
+    return tokens
+
+
+def _reset_fresh_run(identity: Dict[str, Any], store) -> None:
+    """Start a new simulator conversation with no leftover state for that synthetic identity."""
+    purge_synthetic_identity(identity.get("phone"), identity.get("conversation_id"), store)
+
+
 def _identity_for(scenario: Dict[str, Any], store) -> Dict[str, Any]:
     requested = scenario.get("conv_id", scenario.get("conversation_id"))
     if requested is None:
+        recent = _recent_tokens(store)
         conversation_id = MIN_CONVERSATION_ID + (uuid.uuid4().int % 100000)
         seed = uuid.uuid4().int % 1000
+        for _ in range(40):
+            candidate_conv = MIN_CONVERSATION_ID + (uuid.uuid4().int % 100000)
+            candidate_seed = uuid.uuid4().int % 1000
+            candidate_phone = simulated_phone(candidate_seed)
+            if candidate_phone not in recent and str(candidate_conv) not in recent:
+                conversation_id = candidate_conv
+                seed = candidate_seed
+                break
         label = scenario.get("name") or scenario.get("contact_name") or "lead"
         identity = {
             "conversation_id": conversation_id,
@@ -278,6 +378,7 @@ def _identity_for(scenario: Dict[str, Any], store) -> Dict[str, Any]:
             "name": simulated_contact_name(label, seed),
         }
         _save_registry(store, identity)
+        _remember_identity(store, identity["phone"], conversation_id)
         identity["fresh"] = True
         return identity
     conversation_id = int(requested)

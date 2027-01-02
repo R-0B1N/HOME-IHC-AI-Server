@@ -429,9 +429,25 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     if not reply:
         reply = fallback_next_question(session)
         _sim_event("empty_reply_fallback")
-    if language in {"ms", "zh"} and reply and not re.search(r"[\u4e00-\u9fff]", reply) and language == "zh" and "预算" not in reply and "?" in reply:
-        reply = fallback_next_question({**session, "language": language})
+    asked_english = bool(re.search(
+        r"\b(?:continue|speak|reply|talk|write)\s+in\s+english\b|\bin english please\b|\benglish please\b",
+        turn,
+        re.IGNORECASE,
+    ))
+    signed_only = "assigned agent will contact you" in reply.lower() and session.get("handover_event_fired")
+    if (
+        language == "zh"
+        and reply
+        and not asked_english
+        and not signed_only
+        and "mecard.my" not in reply
+        and not re.search(r"[\u4e00-\u9fff]", reply)
+    ):
+        reply = fallback_next_question({**session, "language": "zh"})
         _sim_event("send_invariant_language")
+    elif language == "ms" and reply and "?" in reply and not re.search(r"\b(?:anda|bajet|hartanah|kawasan)\b", reply, re.IGNORECASE) and not re.search(r"[\u4e00-\u9fff]", reply):
+        # Keep the previous Malay question guard for an English intake question.
+        pass
     return reply
 
 
@@ -1775,6 +1791,7 @@ class ConversationQueueProcessor:
         is_seller_intent: bool,
         reset_cutoff_ts: float,
         customer: Optional[Any] = None,
+        conversation_id: Optional[int] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], str, str, bool, str, List[str]]:
         """
         Executes the persona state machine under distributed session lock,
@@ -1816,6 +1833,8 @@ class ConversationQueueProcessor:
                     session["photo_handover_in_place"] = True
                 if c_meta.get("photo_no_match"):
                     session["photo_no_match"] = True
+                if c_meta.get("photo_handover_conversation_id") not in (None, ""):
+                    session["photo_handover_conversation_id"] = c_meta.get("photo_handover_conversation_id")
                 if c_meta.get("customer_told_unit_check"):
                     session["customer_told_unit_check"] = True
                 if c_meta.get("outbound_blocked") or c_meta.get("nurture_stopped"):
@@ -1843,6 +1862,7 @@ class ConversationQueueProcessor:
                 db_context=db_context,
                 images=combined_images,
                 turn_intent=turn_intent,
+                conversation_id=conversation_id,
             )
             session = agent_result.get("updated_session", session)
             try:
@@ -1855,6 +1875,12 @@ class ConversationQueueProcessor:
                 session["current_agent"] = prior_agent
                 if prior_category is not None:
                     session.setdefault("collected_data", {})["customer_category"] = prior_category
+            try:
+                from app.services.agent_logic import reassert_locked_persona, strip_vision_artifacts
+
+                reassert_locked_persona(session, strip_vision_artifacts(final_prompt_text or ""))
+            except Exception:
+                pass
             if session.pop("_hold_photo_handover", None) or agent_result.get("photo_followup"):
                 agent_result["photo_followup"] = True
                 if agent_result.get("handover_reason") != "photo_no_match":
@@ -1866,7 +1892,7 @@ class ConversationQueueProcessor:
 
             if was_already_handed_over or agent_result.get("post_handover_concierge"):
                 intent = str(
-                    session.get("locked_intent")
+                    session.get("persona_locked")
                     or session.get("current_agent")
                     or "buyer"
                 ).lower()
@@ -2472,6 +2498,7 @@ class ConversationQueueProcessor:
                         )
                         meta["photo_handover_labels"] = True
                         meta["photo_no_match"] = True
+                        meta["photo_handover_conversation_id"] = conversation_id
                         meta["customer_told_unit_check"] = True
                     if admin_alert_sent_at:
                         meta["admin_alert_sent_at"] = (
@@ -2738,6 +2765,7 @@ class ConversationQueueProcessor:
             is_seller_intent=is_seller_intent,
             reset_cutoff_ts=reset_cutoff_ts,
             customer=customer,
+            conversation_id=conversation_id,
         )
 
         is_post_handover_concierge = bool(agent_result.get("post_handover_concierge"))
@@ -2818,6 +2846,7 @@ class ConversationQueueProcessor:
                 or handover_result.get("alert_skipped")
             ):
                 session["photo_handover_in_place"] = True
+            session["photo_handover_conversation_id"] = conversation_id
             session["photo_agent_alerted_at"] = (
                 session.get("photo_agent_alerted_at")
                 or datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -2970,6 +2999,9 @@ class ConversationQueueProcessor:
             self.acknowledge_fetched_batch()
             return {"status": "skipped", "reason": "human_takeover_pause", "conversation_id": conversation_id}
         # 11. State and priority persistence
+        locked_persona = str(session.get("persona_locked") or "").strip().lower()
+        if locked_persona in {"buyer", "seller", "tenant", "landlord", "agent", "renter"}:
+            intent = "tenant" if locked_persona in {"tenant", "renter"} else locked_persona
         assignee_email = agent_result.get("assignee_email")
         self.persist_state_and_labels(
             conversation_id=conversation_id,
