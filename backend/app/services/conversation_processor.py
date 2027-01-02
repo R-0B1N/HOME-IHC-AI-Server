@@ -314,16 +314,67 @@ def _sim_event(name: str) -> None:
 def _customer_language(session: dict, turn_text: str = "") -> str:
     stored = str(session.get("language") or "").strip().lower()
     try:
-        from app.services.system_prompts import detect_customer_language
+        from app.services.system_prompts import detect_customer_language, strip_vision_artifacts
 
-        detected = detect_customer_language(turn_text or "")
+        # Sign OCR is not the customer's language. 出租 on a board must not
+        # turn an English chat into Chinese.
+        own = strip_vision_artifacts(turn_text or "")
+        detected = detect_customer_language(own) if own else ""
     except Exception:
         detected = ""
+        own = ""
     if detected in {"ms", "zh"}:
         return detected
     if stored in {"en", "ms", "zh"}:
         return stored
+    if detected == "en" and own:
+        return "en"
     return "en"
+
+
+def _turn_has_image(turn_text: str) -> bool:
+    lowered = (turn_text or "").lower()
+    return "[customer sent a photo" in lowered or "[photo shows:" in lowered
+
+
+def _photo_ack_for_open_handover(session: dict, language: str, turn_text: str) -> str:
+    """A new image during this conversation's photo handover gets the canned ack."""
+    if not _turn_has_image(turn_text):
+        return ""
+    try:
+        from app.services.agent_logic import photo_followup_allowed, photo_handover_followup_reply
+        from app.services.system_prompts import strip_vision_artifacts
+    except Exception:
+        return ""
+    stored = session.get("photo_handover_conversation_id")
+    if not photo_followup_allowed(session, stored):
+        return ""
+    return photo_handover_followup_reply(language, strip_vision_artifacts(turn_text or ""))
+
+
+def _reply_needs_photo_ack(reply: str, photo_ack: str, language: str) -> bool:
+    """Keep a first-photo handover line. Replace a qualification question or a wrong-language reply."""
+    if not photo_ack:
+        return False
+    text = str(reply or "").strip()
+    if not text:
+        return True
+    if photo_ack in text:
+        return False
+    if "Thanks for the image" in text or "Terima kasih atas gambar" in text or "谢谢您发来的图片" in text:
+        return False
+    try:
+        from app.services.reply_language import reply_language
+
+        if reply_language(text) != language:
+            return True
+    except Exception:
+        pass
+    return bool(re.search(
+        r"budget|bajet|预算|which area|what type|哪个地区|哪一类|jenis hartanah|kawasan mana",
+        text,
+        re.IGNORECASE,
+    ))
 
 
 def _opening_card(session: dict, turn_text: str = "") -> bool:
@@ -342,6 +393,8 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     if "mecard.my" in reply and not reply.lower().startswith(("http://", "https://", "mecard.my/")):
         return reply
 
+    photo_ack = _photo_ack_for_open_handover(session, language, turn)
+
     referral = re.search(
         r"referred|our team will|agent will follow up|will contact you|will follow up|"
         r"dirujuk|pasukan kami|ejen yang ditugaskan|akan membuat susulan|"
@@ -350,11 +403,11 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         re.IGNORECASE,
     )
     if referral and not session.get("handover_event_fired"):
-        reply = fallback_next_question(session)
+        reply = photo_ack or fallback_next_question({**session, "language": language})
         _sim_event("send_invariant_referral")
 
     if not reply:
-        reply = fallback_next_question(session)
+        reply = photo_ack or fallback_next_question({**session, "language": language})
         logger.error("empty customer reply replaced with a deterministic fallback")
         _sim_event("empty_reply_fallback")
         _sim_event("send_invariant_empty")
@@ -364,7 +417,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
             r"(?i)(?:the )?assigned agent will contact you as soon as possible\.?",
             "",
             reply,
-        ).strip() or fallback_next_question(session)
+        ).strip() or photo_ack or fallback_next_question({**session, "language": language})
         _sim_event("send_invariant_signed_line")
 
     broken_open = bool(re.match(r"^(?:https?://|mecard\.my/|my\.mecard\.my/)", reply, re.IGNORECASE))
@@ -377,6 +430,13 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
     elif reply and reply[0] in ").,;:":
         reply = reply.lstrip(").,;: ").strip()
         _sim_event("send_invariant_midsentence")
+
+    from app.services.reply_language import swap_canned_language
+
+    swapped = swap_canned_language(reply, language)
+    if swapped != reply:
+        reply = swapped
+        _sim_event("send_invariant_language")
 
     photo_pending = bool(session.get("photo_invite_sent")) and (
         " ".join(turn.lower().split()) in {"sure", "ok", "okay", "yes", "ya", "boleh", "好", "好的"}
@@ -427,7 +487,7 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         reply = " ".join(kept).strip()
         _sim_event("send_invariant_question")
     if not reply:
-        reply = fallback_next_question(session)
+        reply = photo_ack or fallback_next_question({**session, "language": language})
         _sim_event("empty_reply_fallback")
     asked_english = bool(re.search(
         r"\b(?:continue|speak|reply|talk|write)\s+in\s+english\b|\bin english please\b|\benglish please\b",
@@ -435,19 +495,33 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         re.IGNORECASE,
     ))
     signed_only = "assigned agent will contact you" in reply.lower() and session.get("handover_event_fired")
+    from app.services.reply_language import enforce_reply_language, reply_language
+
+    guarded = enforce_reply_language(
+        reply,
+        language,
+        asked_english=asked_english,
+        signed_only=signed_only,
+    )
+    if guarded != reply:
+        _sim_event("send_invariant_language")
+    reply = guarded
+    target = "en" if asked_english else language
     if (
-        language == "zh"
-        and reply
+        reply
         and not asked_english
         and not signed_only
         and "mecard.my" not in reply
-        and not re.search(r"[\u4e00-\u9fff]", reply)
+        and reply_language(reply) != target
     ):
-        reply = fallback_next_question({**session, "language": "zh"})
+        reply = photo_ack or fallback_next_question({**session, "language": target})
+        reply = enforce_reply_language(reply, target, asked_english=asked_english, signed_only=signed_only)
         _sim_event("send_invariant_language")
-    elif language == "ms" and reply and "?" in reply and not re.search(r"\b(?:anda|bajet|hartanah|kawasan)\b", reply, re.IGNORECASE) and not re.search(r"[\u4e00-\u9fff]", reply):
-        # Keep the previous Malay question guard for an English intake question.
-        pass
+    elif not reply:
+        reply = photo_ack or fallback_next_question({**session, "language": target})
+        _sim_event("empty_reply_fallback")
+    if _reply_needs_photo_ack(reply, photo_ack, "en" if asked_english else language):
+        reply = photo_ack
     return reply
 
 
@@ -2524,13 +2598,26 @@ class ConversationQueueProcessor:
             finally:
                 db.close()
 
+        held = public_intent_label(intent)
+        persona_labels = []
+        if held in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
+            persona_labels.append(held)
+        if keep_photo_handover_labels:
+            for sticky in PHOTO_HANDOVER_LABELS:
+                if sticky not in persona_labels:
+                    persona_labels.append(sticky)
         if low_signal_turn:
+            # A greeting must not drop the locked persona. Temperature stays put.
+            if persona_labels:
+                try:
+                    apply_label(conversation_id, persona_labels)
+                except Exception as exc:
+                    logger.warning("Could not keep persona label on low-signal turn: %s", exc)
             return
         if is_post_handover_concierge:
-            held = public_intent_label(intent)
-            if held in ["buyer", "seller", "tenant", "landlord", "agent", "bank valuer"]:
+            if persona_labels:
                 try:
-                    apply_label(conversation_id, [held])
+                    apply_label(conversation_id, persona_labels)
                 except Exception as exc:
                     logger.warning("Could not keep role label on post-handover turn: %s", exc)
             return

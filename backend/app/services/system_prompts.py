@@ -29,7 +29,8 @@ MALAY_KEYWORDS = {
     "boleh", "talipon", "telefon", "kol", "terima kasih", "pagi", "petang",
     "malam", "saya", "kami", "tuan", "puan", "jual", "bajet", "kawasan",
     "hutan", "tengok", "pajakan", "ekar", "padi", "pelan", "geran",
-    "jawatan", "kosong", "kerja", "sy", "blh", "dkt", "kat", "bwh"
+    "jawatan", "kosong", "kerja", "sy", "blh", "dkt", "kat", "bwh",
+    "pukul", "pejabat", "buka", "dibuka", "isnin", "jumaat", "hingga",
 }
 
 CHINESE_PATTERN = re.compile(r'[\u4e00-\u9fff]')
@@ -292,6 +293,13 @@ def resolve_customer_language(session: dict, text: str, conversation_history: st
             session["language"] = current
             return current
         if current == "en" and len(own.split()) >= 2:
+            # A short Malay question such as "Pukul berapa pejabat buka?"
+            # can miss the detector. Do not flip an established Malay or
+            # Chinese chat to English on that weak reading.
+            stored = str(session.get("language") or "").strip().lower()
+            words = set(re.findall(r"\b[a-zA-Z]+\b", own.lower()))
+            if stored in {"ms", "zh"} and words.intersection(MALAY_KEYWORDS):
+                return stored
             session["language"] = "en"
             return "en"
     evidence = customer_language_evidence(text, conversation_history)
