@@ -275,8 +275,13 @@ def fallback_next_question(session: Optional[dict] = None) -> str:
     role = str(
         collected.get("customer_category")
         or session.get("persona_locked")
-        or "buyer"
+        or ""
     )
+    if not role:
+        return {
+            "ms": "Adakah anda mahu membeli atau menyewa?",
+            "zh": "您是想买还是想租？",
+        }.get(session.get("language") or "en", "Are you looking to buy or to rent?")
     _key, question = next_qualification_question(
         role,
         collected,
@@ -524,13 +529,15 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         reply = photo_ack
     target_language = "en" if asked_english else language
     if _photo_or_card_turn(session, turn):
-        return _photo_turn_reply(reply, session, target_language, turn, "")
+        reply = _photo_turn_reply(reply, session, target_language, turn, "")
+        return tenant_budget_invariant(reply, session, turn)
     dropped = bool(changed) or bool(session.pop("reply_sentences_dropped", False))
     reply = ensure_listing_closing_question(reply, session, target_language)
     reply = ensure_tenant_step_reply(reply, session, target_language, turn)
     if dropped:
         reply = ensure_reply_has_question(reply, session, target_language, turn)
-    return reply
+    reply = ensure_ambiguous_role_question(reply, session, target_language, turn)
+    return tenant_budget_invariant(reply, session, turn)
 
 
 def ensure_listing_closing_question(text: str, session: Optional[dict] = None, language: str = "en") -> str:
@@ -596,8 +603,78 @@ def _photo_turn_reply(reply: str, session: dict, language: str, turn_text: str, 
         session.get("business_card_turn")
     )
     if card:
-        return _business_card_reply(language)
+        ack = _business_card_reply(language)
+        if session.get("handover_event_fired") or session.get("photo_no_match"):
+            return ack
+        question = _card_followup_question(session, language)
+        if question and question not in ack:
+            return f"{ack} {question}".strip()
+        return ack
     return str(reply or "").strip()
+
+
+def _card_followup_question(session: dict, language: str) -> str:
+    """Next tenant step, or the unanswered question from the previous turn."""
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
+    if role == "renter":
+        role = "tenant"
+    if role not in {"tenant", "buyer", "seller", "landlord", "agent"}:
+        return ""
+    from app.services.qualification_questions import _steps_for, next_qualification_question
+
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    last_key = session.get("last_asked_field")
+    if last_key:
+        for step in _steps_for(role, collected):
+            if step["key"] == last_key and not step["met"](collected):
+                question = step.get(lang) or step.get("en") or ""
+                if question:
+                    return question
+    key, question = next_qualification_question(role, collected, lang, last_key=last_key, advance=False)
+    if question:
+        session["last_asked_field"] = key
+        return question
+    return ""
+
+
+def ensure_ambiguous_role_question(text: str, session: Optional[dict] = None, language: str = "en", turn_text: str = "") -> str:
+    """An unknown role hears buy-or-rent, not sale listings and a budget question."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
+    if role or session.get("handover_event_fired"):
+        return reply
+    if not re.search(
+        r"budget|bajet|预算|matching listing|here are matching|berikut ialah|以下是符合",
+        reply,
+        re.IGNORECASE,
+    ):
+        return reply
+    return {
+        "ms": "Adakah anda mahu membeli atau menyewa?",
+        "zh": "您是想买还是想租？",
+    }.get(language, "Are you looking to buy or to rent?")
+
+
+def tenant_budget_invariant(text: str, session: Optional[dict] = None, turn_text: str = "") -> str:
+    """A tenant with Step 2 or Step 3 still open must not hear a budget ask."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    if session.get("handover_event_fired") or _photo_or_card_turn(session, turn_text):
+        return reply
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
+    if role not in {"tenant", "renter"}:
+        from app.services.role_contract import category_evidence
+
+        role = str(category_evidence(turn_text) or "").strip().lower()
+    if role not in {"tenant", "renter"}:
+        return reply
+    if not re.search(r"budget|bajet|预算|rental budget|monthly rental", reply, re.IGNORECASE):
+        return reply
+    return ensure_tenant_step_reply(reply, session, session.get("language") or "en", turn_text)
 
 
 def ensure_reply_has_question(text: str, session: Optional[dict] = None, language: str = "en", turn_text: str = "") -> str:

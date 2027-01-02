@@ -151,7 +151,7 @@ class Round23ListingAndTitleTests(unittest.TestCase):
             search_results=LONG_LISTINGS,
         )
         malay_reply = malay["turns"][0].get("reply") or ""
-        self.assertIn("Berikut ialah hartanah yang sepadan", malay_reply)
+        self.assertIn("membeli atau menyewa", malay_reply.lower())
         _ends_with_one_question(malay_reply)
 
         chinese = self._run_live(

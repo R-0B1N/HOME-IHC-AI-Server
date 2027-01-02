@@ -59,8 +59,7 @@ class Round22MalayListingTests(unittest.TestCase):
             search_results=LISTINGS,
         )
         reply = report["turns"][0].get("reply") or ""
-        self.assertIn("Berikut ialah hartanah yang sepadan", reply)
-        self.assertIn("Berapakah bajet anda?", reply)
+        self.assertIn("membeli atau menyewa", reply.lower())
         self.assertNotIn("Here are matching listings", reply)
         self.assertNotIn("What is your budget?", reply)
         self.assertEqual(reply.count("?") + reply.count("？"), 1)

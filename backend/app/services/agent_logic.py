@@ -1011,6 +1011,35 @@ def _rank_listings(listings: list, crop: str) -> list:
     return kept
 
 
+def _prefer_requested_category(listings: list, requested: str) -> list:
+    """Keep agricultural matches ahead of commercial land, and drop commercial when agri matches exist."""
+    wanted = str(requested or "").strip().lower()
+    if not any(word in wanted for word in ("agri", "durian", "orchard", "农业", "榴莲", "pertanian")):
+        return list(listings or [])
+
+    def blob(item):
+        return " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "property_type_sub", "property_category")
+        ).lower()
+
+    agri = []
+    other = []
+    for item in listings or []:
+        if not isinstance(item, dict):
+            continue
+        text = blob(item)
+        commercial = "commercial" in text or "商业" in text
+        agricultural = any(word in text for word in ("agri", "durian", "orchard", "农业", "榴莲", "pertanian"))
+        if agricultural and not commercial:
+            agri.append(item)
+        elif not commercial:
+            other.append(item)
+    if agri:
+        return agri
+    return other or list(listings or [])
+
+
 _SUBTYPE_MS = (
     ("durian orchard", "Tanah Dusun Durian"),
     ("durian land", "Tanah Durian"),
@@ -1333,6 +1362,7 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
     listings = filter_listings_to_town(listings, town)
     listings = _rank_listings(listings, crop)
     listings = filter_listings_to_town(listings, town)
+    listings = _prefer_requested_category(listings, crop or str(collected.get("property_type") or ""))
     lines = []
     for item in listings[:3]:
         if not isinstance(item, dict):
@@ -2417,6 +2447,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if category_evidence(own_words or raw_text or "") == "buyer" or explicit_category == "buyer":
                 session["current_agent"] = "BUYER"
                 collected_data["customer_category"] = "buyer"
+            elif str(session.get("current_agent") or "").upper() == "BUYER" and not session.get("persona_locked"):
+                session["current_agent"] = "GENERAL"
     elif turn_intent in ["agent_inquiry", "agent"] and re.search(
         r"\b(?:i(?:'m| am) an agent|agency|ren\s*\d+|ejen|broker)\b|中介|经纪",
         str(own_words or raw_text or ""),
@@ -2525,7 +2557,20 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         listing_question = (not short_answer) and asks_for_listings and bool(
             collected_data.get("location") or collected_data.get("buyer_location")
         )
-        buyer_role = str(collected_data.get("customer_category") or session.get("persona_locked") or "").lower() in {"", "buyer"}
+        known_role = str(collected_data.get("customer_category") or session.get("persona_locked") or "").lower()
+        buyer_role = known_role == "buyer"
+        if (listing_question or asks_for_listings) and not known_role and not short_answer:
+            session["collected_data"] = collected_data
+            return {
+                "response": {
+                    "ms": "Adakah anda mahu membeli atau menyewa?",
+                    "zh": "您是想买还是想租？",
+                }.get(customer_lang or "en", "Are you looking to buy or to rent?"),
+                "handover": False,
+                "promises_handover": False,
+                "images_to_send": [],
+                "updated_session": session,
+            }
         budget_already_given = bool(re.search(r"\b(?:rm|budget|bajet)\b|预算|令吉", customer_words.lower()))
         if listing_question and buyer_role and not budget_already_given:
             deterministic = _deterministic_listing_reply(
@@ -2735,6 +2780,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 from app.services.db_services import filter_listings_to_town
 
                 available_properties = filter_listings_to_town(available_properties, primary_crit.get("location"))
+                available_properties = _prefer_requested_category(
+                    available_properties,
+                    _listing_crop(collected_data, session) or str(collected_data.get("property_type") or ""),
+                )
             
             # Search DB for hybrid dual-purpose options (e.g. shop-house / rumah kedai) if applicable
             if memory_context.get("hybrid_opportunity") and primary_crit.get("location"):
@@ -2950,7 +2999,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         response_text = "The assigned agent will contact you as soon as possible."
 
     # Step 3: Qualified Handover Detection (sufficient information gathered)
-    current_role = (collected_data.get("customer_category") or session.get("current_agent") or "buyer").lower()
+    current_role = (collected_data.get("customer_category") or session.get("persona_locked") or "").lower()
     is_qualified_lead = False
     if current_role == "buyer":
         has_loc = bool(collected_data.get("buyer_location") or collected_data.get("location"))
