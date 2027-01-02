@@ -269,6 +269,64 @@ class Round25ChokePointTests(unittest.TestCase):
         if bukit_at >= 0:
             self.assertLess(bentong_at, bukit_at, reply)
 
+    def test_legacy_buyer_keeps_category_and_label_on_a_later_turn(self):
+        from unittest.mock import patch
+
+        from app.services.agent_logic import process_persona_state_machine
+
+        session = {
+            "introduced": True,
+            "language": "en",
+            "current_agent": "BUYER",
+            "collected_data": {
+                "introduced": True,
+                "customer_category": "buyer",
+                "location": "Bentong",
+                "property_type": "Land",
+            },
+        }
+        with patch("app.services.agent_logic.classify_turn_intent", return_value="general"), \
+             patch("app.services.agent_logic.generate_conversational_response", return_value={
+                 "response": "Thanks, I have noted that.",
+                 "extracted_data": {},
+             }), \
+             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.agent_logic.find_matching_property", return_value=None), \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"):
+            result = process_persona_state_machine(
+                phone_number="+60000000978",
+                raw_text="ok",
+                session=session,
+                conversation_history="User: I want to buy land\nAssistant: Which area?",
+                contact_name="Legacy",
+            )
+        updated = result["updated_session"]
+        collected = updated.get("collected_data") or {}
+        self.assertEqual(collected.get("customer_category"), "buyer")
+        self.assertEqual(updated.get("persona_locked"), "buyer")
+        self.assertEqual(str(updated.get("current_agent") or "").upper(), "BUYER")
+
+        report = self._run_live(
+            [{"text": "nak beli tanah di Bentong"}, {"text": "Bentong"}],
+            intent="buyer_search",
+            reply="Thanks, I have noted that.",
+        )
+        second = report["turns"][1]
+        self.assertEqual((second.get("lead_fields") or {}).get("category"), "buyer")
+        self.assertIn("buyer", second.get("labels") or [])
+
+    def test_owner_valuation_and_for_sale_phrases_are_not_buyer(self):
+        from app.services.role_contract import category_evidence
+
+        for text in (
+            "berapa harga tanah saya boleh dapat?",
+            "harga pasaran rumah saya",
+        ):
+            self.assertNotEqual(category_evidence(text), "buyer", text)
+        self.assertEqual(category_evidence("my land for sale"), "seller")
+        self.assertEqual(category_evidence("tanah saya untuk dijual"), "seller")
+        self.assertEqual(category_evidence("tanah durian di Raub untuk dijual"), "buyer")
+
 
 if __name__ == "__main__":
     unittest.main()
