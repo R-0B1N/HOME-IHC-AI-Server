@@ -1822,7 +1822,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # Only reply if the customer is asking for more information or thank the customer for contacting.
     photo_turn_now = _turn_has_photo(actual_text, images)
     if (session.get("handover_completed") or photo_handover_is_active(session)) and not photo_turn_now:
-        if photo_handover_is_active(session) and customer_asks_about_open_photo(own_words):
+        if images and photo_handover_is_active(session) and customer_asks_about_open_photo(own_words):
             follow_reply = photo_handover_followup_reply(customer_lang, own_words)
             session["customer_told_unit_check"] = True
             session["photo_followup"] = True
@@ -1869,7 +1869,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             # A language switch is acknowledged in the language they asked for.
             if re.search(r"\b(?:continue in english|in english|english please)\b", raw_lower):
                 session["language"] = "en"
-                session["language_locked"] = True
+                session["language_locked"] = "en"
                 return {
                     "response": (
                         "We can continue in English. "
@@ -1945,7 +1945,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # question gets a normal reply and must not open a second lead.
     photo_handover_was_active = photo_handover_is_active(session)
     if photo_handover_was_active and not _turn_has_photo(actual_text, images):
-        if customer_asks_about_open_photo(own_words):
+        if images and customer_asks_about_open_photo(own_words):
             follow_reply = photo_handover_followup_reply(customer_lang, own_words)
             session["customer_told_unit_check"] = True
             session["photo_followup"] = True
@@ -2361,7 +2361,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             "mecard.my" in conversation_history
         )
     )
-    is_fresh_ingress = not has_assistant_in_history and not session.get("introduced")
+    # A new conversation has no assistant line yet. A leftover introduced flag
+    # from an earlier chat on the same phone must not skip the opening card.
+    is_fresh_ingress = not has_assistant_in_history
     greeting_keywords = [
         "hi", "hello", "hey", "halo", "salam", "selamat sejahtera", "selamat pagi",
         "selamat petang", "selamat tengahari", "selamat malam", "hai", "good morning",
@@ -2811,7 +2813,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         # A separate question in the same burst still gets the normal listing answer.
         # A photo sent while that handover is already open uses the repeat line.
         session["customer_told_unit_check"] = True
-        if photo_handover_was_active:
+        if photo_handover_was_active and images:
             response_text = photo_handover_followup_reply(customer_lang, own_words)
         else:
             listing_reply = ""

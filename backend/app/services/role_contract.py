@@ -443,6 +443,12 @@ def own_buyer_budget(text: str) -> Optional[str]:
     chinese_amount = _chinese_ringgit(text)
     if chinese_amount:
         return chinese_amount
+    malay = re.search(r"\bsetengah\s+juta\b", _clean(text), re.IGNORECASE)
+    if malay:
+        return "RM500,000"
+    juta = re.search(r"(\d+(?:\.\d+)?)\s*juta\b", _clean(text), re.IGNORECASE)
+    if juta:
+        return f"RM{int(float(juta.group(1)) * 1_000_000):,}"
     raw = _clean(text)
     # A short answer to the budget question: "Around RM 800k".
     bare = re.search(
@@ -460,34 +466,73 @@ def own_buyer_budget(text: str) -> Optional[str]:
 _CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
 
+def _chinese_number(token: str) -> int:
+    token = (token or "").strip()
+    if not token:
+        return 0
+    if token.isdigit():
+        return int(token)
+    total = 0
+    if "亿" in token:
+        left, right = token.split("亿", 1)
+        total += (_chinese_number(left) or 1) * 100000000
+        token = right
+    if "万" in token:
+        left, right = token.split("万", 1)
+        total += (_chinese_number(left) or 1) * 10000
+        token = right
+    if "千" in token:
+        left, right = token.split("千", 1)
+        total += (_chinese_number(left) or 1) * 1000
+        token = right
+    if "百" in token:
+        left, right = token.split("百", 1)
+        total += (_chinese_number(left) or 1) * 100
+        token = right
+    if token:
+        if token == "十":
+            total += 10
+        elif token.startswith("十"):
+            total += 10 + _CN_DIGITS.get(token[1:], 0)
+        elif "十" in token:
+            left, right = token.split("十", 1)
+            total += _CN_DIGITS.get(left, 1) * 10 + (_CN_DIGITS.get(right, 0) if right else 0)
+        else:
+            total += _CN_DIGITS.get(token, 0)
+    return total
+
+
 def _chinese_ringgit(text: str) -> Optional[str]:
-    """五十万令吉 and 50万令吉 are the customer's own buy budget."""
+    """五十万令吉, 50万, and 1.2百万 are the customer's own buy budget."""
     raw = _clean(text)
-    match = re.search(r"(?:rm\s*)?(\d+)\s*万", raw, re.IGNORECASE)
+    match = re.search(r"(\d+(?:\.\d+)?)\s*百万", raw)
     if match:
-        return f"RM{int(match.group(1)) * 10000:,}"
-    match = re.search(r"([一二两三四五六七八九十]+)\s*万", raw)
+        return f"RM{int(float(match.group(1)) * 1_000_000):,}"
+    match = re.search(r"(?:rm\s*)?(\d+(?:\.\d+)?)\s*万", raw, re.IGNORECASE)
+    if match:
+        return f"RM{int(float(match.group(1)) * 10000):,}"
+    match = re.search(r"([一二两三四五六七八九十百千万亿]+)", raw)
+    if not match or not re.search(r"[万千百亿]", match.group(1)):
+        if not re.search(r"令吉|马币|预算", raw):
+            return None
+        if not match:
+            return None
     if not match:
         return None
-    token = match.group(1)
-    if token == "十":
-        value = 10
-    elif token.startswith("十"):
-        value = 10 + _CN_DIGITS.get(token[1:], 0)
-    elif "十" in token:
-        left, right = token.split("十", 1)
-        value = _CN_DIGITS.get(left, 1) * 10 + (_CN_DIGITS.get(right, 0) if right else 0)
-    else:
-        value = _CN_DIGITS.get(token, 0)
+    value = _chinese_number(match.group(1))
     if value <= 0:
         return None
-    return f"RM{value * 10000:,}"
+    if value < 1000 and re.search(r"万|令吉|马币|预算", raw):
+        # A bare Chinese count without a unit is not a ringgit amount.
+        if not re.search(r"[万千百亿]", match.group(1)):
+            return None
+    return f"RM{value:,}"
 
 
 def _normalize_budget(raw: str) -> str:
     """Turn 500k, 500 ribu, and 50万 into a full ringgit amount."""
     text = (raw or "").strip()
-    match = re.search(r"(\d[\d,.]*)\s*(k|ribu|万)?", text, re.IGNORECASE)
+    match = re.search(r"(\d[\d,.]*)\s*(k|ribu|juta|million|mil|万)?", text, re.IGNORECASE)
     if not match:
         return text
     number = match.group(1).replace(",", "")
@@ -498,6 +543,8 @@ def _normalize_budget(raw: str) -> str:
     unit = (match.group(2) or "").lower()
     if unit in {"k", "ribu"}:
         amount *= 1000
+    elif unit in {"juta", "million", "mil"}:
+        amount *= 1_000_000
     elif unit == "万":
         amount *= 10000
     if amount >= 1000 and amount == int(amount):

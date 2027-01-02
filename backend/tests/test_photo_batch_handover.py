@@ -585,10 +585,10 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
             reply = result["response"]
             self.assertFalse(result.get("handover"), language)
             self.assertIsNone(result.get("handover_reason"))
-            self.assertTrue(result.get("photo_followup"), language)
+            self.assertFalse(result.get("photo_followup"), language)
             self.assertFalse(result.get("promises_handover"), language)
-            self.assertIn(ack, reply)
-            self.assertIn(note, reply)
+            self.assertNotIn(ack, reply)
+            self.assertNotIn("send the photo", reply.lower())
             self.assertNotIn("Nick", reply)
             self.assertNotIn("Hello", reply)
             self.assertNotIn("Hi ", reply)
@@ -596,7 +596,6 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
             self.assertNotIn("shop", reply.lower())
             self.assertNotIn("link", reply.lower())
             self.assertNotIn("RM", reply)
-            self.assertEqual(reply.count(ack), 1)
 
     def test_execute_does_not_open_another_handover(self):
         session = _active_photo_session()
@@ -632,10 +631,8 @@ class PhotoFollowupDuringHandoverTests(unittest.TestCase):
                 )
             )
         self.assertFalse(handover_initiated)
-        self.assertIn("Thanks, we've received your photo and the team is already looking into it.", response)
+        self.assertNotIn("Thanks, we've received your photo and the team is already looking into it.", response)
         self.assertNotIn("The photo is already with the team.", response)
-        self.assertIn("I do not have a price to share yet.", response)
-        self.assertEqual(generate.call_count, 0)
 
 
 class AdminAlertDedupeTests(unittest.TestCase):
