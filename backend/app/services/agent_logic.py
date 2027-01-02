@@ -766,6 +766,17 @@ _SIGN_PROMISE = re.compile(
 )
 
 
+def photo_followup_allowed(session: dict, conversation_id=None) -> bool:
+    """Photo follow-up copy is only for the conversation that started the handover."""
+    if not photo_handover_is_active(session):
+        return False
+    if conversation_id in (None, ""):
+        # Callers that do not name a conversation keep the in-conversation follow-up.
+        return True
+    stored = session.get("photo_handover_conversation_id") if isinstance(session, dict) else None
+    return stored not in (None, "") and str(stored) == str(conversation_id)
+
+
 def photo_handover_is_active(session: dict) -> bool:
     """True while an unmatched-sign handover is still the live state of this chat."""
     if not isinstance(session, dict):
@@ -1822,7 +1833,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # Only reply if the customer is asking for more information or thank the customer for contacting.
     photo_turn_now = _turn_has_photo(actual_text, images)
     if (session.get("handover_completed") or photo_handover_is_active(session)) and not photo_turn_now:
-        if images and photo_handover_is_active(session) and customer_asks_about_open_photo(own_words):
+        if photo_followup_allowed(session, kwargs.get("conversation_id")) and customer_asks_about_open_photo(own_words):
             follow_reply = photo_handover_followup_reply(customer_lang, own_words)
             session["customer_told_unit_check"] = True
             session["photo_followup"] = True
@@ -1945,7 +1956,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     # question gets a normal reply and must not open a second lead.
     photo_handover_was_active = photo_handover_is_active(session)
     if photo_handover_was_active and not _turn_has_photo(actual_text, images):
-        if images and customer_asks_about_open_photo(own_words):
+        if photo_followup_allowed(session, kwargs.get("conversation_id")) and customer_asks_about_open_photo(own_words):
             follow_reply = photo_handover_followup_reply(customer_lang, own_words)
             session["customer_told_unit_check"] = True
             session["photo_followup"] = True
@@ -2102,6 +2113,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if _recognised_sign_photo(raw_text, sign_contact) or (images and photo_was_invited and not business_card_turn):
                 this_turn_photo_no_match = True
                 session["photo_no_match"] = True
+                if kwargs.get("conversation_id") not in (None, ""):
+                    session["photo_handover_conversation_id"] = kwargs.get("conversation_id")
                 session["photo_reject_reason"] = reject_reason
                 logger.info("photo_no_match armed reason=%s", reject_reason)
     elif business_card_turn:
@@ -2813,7 +2826,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         # A separate question in the same burst still gets the normal listing answer.
         # A photo sent while that handover is already open uses the repeat line.
         session["customer_told_unit_check"] = True
-        if photo_handover_was_active and images:
+        if photo_handover_was_active and photo_followup_allowed(session, kwargs.get("conversation_id")):
             response_text = photo_handover_followup_reply(customer_lang, own_words)
         else:
             listing_reply = ""

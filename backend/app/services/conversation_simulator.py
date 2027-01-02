@@ -227,9 +227,12 @@ def _scan_delete(client, needles: List[str]) -> None:
             keys = list(client.scan_iter(match=f"*{needle}*", count=200))
         except Exception:
             continue
+        token = re.compile(rf"(^|[^0-9]){re.escape(str(needle))}([^0-9]|$)")
         for key in keys:
             text = key.decode("utf-8", errors="ignore") if isinstance(key, bytes) else str(key)
             if text in seen or text == _RECENT_IDENTITIES_KEY or text.startswith("sim_contact:"):
+                continue
+            if not token.search(text):
                 continue
             seen.add(text)
             try:

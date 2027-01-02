@@ -1791,6 +1791,7 @@ class ConversationQueueProcessor:
         is_seller_intent: bool,
         reset_cutoff_ts: float,
         customer: Optional[Any] = None,
+        conversation_id: Optional[int] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], str, str, bool, str, List[str]]:
         """
         Executes the persona state machine under distributed session lock,
@@ -1832,6 +1833,8 @@ class ConversationQueueProcessor:
                     session["photo_handover_in_place"] = True
                 if c_meta.get("photo_no_match"):
                     session["photo_no_match"] = True
+                if c_meta.get("photo_handover_conversation_id") not in (None, ""):
+                    session["photo_handover_conversation_id"] = c_meta.get("photo_handover_conversation_id")
                 if c_meta.get("customer_told_unit_check"):
                     session["customer_told_unit_check"] = True
                 if c_meta.get("outbound_blocked") or c_meta.get("nurture_stopped"):
@@ -1859,6 +1862,7 @@ class ConversationQueueProcessor:
                 db_context=db_context,
                 images=combined_images,
                 turn_intent=turn_intent,
+                conversation_id=conversation_id,
             )
             session = agent_result.get("updated_session", session)
             try:
@@ -2494,6 +2498,7 @@ class ConversationQueueProcessor:
                         )
                         meta["photo_handover_labels"] = True
                         meta["photo_no_match"] = True
+                        meta["photo_handover_conversation_id"] = conversation_id
                         meta["customer_told_unit_check"] = True
                     if admin_alert_sent_at:
                         meta["admin_alert_sent_at"] = (
@@ -2760,6 +2765,7 @@ class ConversationQueueProcessor:
             is_seller_intent=is_seller_intent,
             reset_cutoff_ts=reset_cutoff_ts,
             customer=customer,
+            conversation_id=conversation_id,
         )
 
         is_post_handover_concierge = bool(agent_result.get("post_handover_concierge"))
@@ -2840,6 +2846,7 @@ class ConversationQueueProcessor:
                 or handover_result.get("alert_skipped")
             ):
                 session["photo_handover_in_place"] = True
+            session["photo_handover_conversation_id"] = conversation_id
             session["photo_agent_alerted_at"] = (
                 session.get("photo_agent_alerted_at")
                 or datetime.datetime.now(datetime.timezone.utc).isoformat()

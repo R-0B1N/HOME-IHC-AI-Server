@@ -27,6 +27,18 @@ class Round20IsolationAndPathTests(unittest.TestCase):
         purge_synthetic_identity("+60000000123", 8000001, store)
         self.assertIsNone(store.get("session:+60000000123"))
 
+    def test_purge_deletes_only_whole_token_keys(self):
+        store = MemoryRedis()
+        store.set("dedupe:17351180618281234", "keep")
+        store.set("msg:98061828", "keep")
+        store.set("convo_queue_8061828", "drop")
+        store.set("lock:session:+60000000123", "drop")
+        purge_synthetic_identity("+60000000123", 8061828, store)
+        self.assertEqual(store.get("dedupe:17351180618281234"), "keep")
+        self.assertEqual(store.get("msg:98061828"), "keep")
+        self.assertIsNone(store.get("convo_queue_8061828"))
+        self.assertIsNone(store.get("lock:session:+60000000123"))
+
     def test_budget_numerals(self):
         cases = {
             "预算大约五十万令吉": "RM500,000",
@@ -71,6 +83,41 @@ class Round20IsolationAndPathTests(unittest.TestCase):
             turn_text="Sorry, can we continue in English please?",
         )
         self.assertIn("continue in English", kept)
+
+    def test_photo_followup_does_not_cross_into_a_new_conversation(self):
+        from unittest.mock import patch
+        from app.services.agent_logic import process_persona_state_machine
+
+        session = {
+            "photo_no_match": True,
+            "handover_requested": "photo_no_match",
+            "photo_handover_in_place": True,
+            "photo_handover_conversation_id": 8000001,
+            "language": "en",
+            "collected_data": {"customer_category": "buyer"},
+        }
+        with patch("app.services.agent_logic.generate_conversational_response", return_value={"response": "Which area are you looking in?", "intent": "buyer", "extracted_data": {}}), \
+             patch("app.services.agent_logic.find_matching_property", return_value=None), \
+             patch("app.services.agent_logic.search_properties", return_value=[]), \
+             patch("app.services.agent_logic.MultiIntentMemoryTracker.persist_customer_memory"):
+            leaked = process_persona_state_machine(
+                "+60000000123",
+                "any update?",
+                dict(session),
+                conversation_history="",
+                conversation_id=8000002,
+            )
+            fresh = process_persona_state_machine(
+                "+60000000123",
+                "any update?",
+                {"collected_data": {}, "language": "en"},
+                conversation_history="",
+                conversation_id=8000003,
+            )
+        for result in (leaked, fresh):
+            reply = result.get("response") or ""
+            self.assertNotIn("received your photo", reply.lower())
+            self.assertFalse(result.get("photo_followup"))
 
     def test_text_only_turn_does_not_use_the_photo_reply(self):
         report = self._run_live(
