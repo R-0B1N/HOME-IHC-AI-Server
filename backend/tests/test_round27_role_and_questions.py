@@ -44,9 +44,15 @@ class Round27Tests(unittest.TestCase):
             "Got any cheap land in Bentong ah?",
             "tanah murah di Bentong",
             "harga tanah di Bentong",
+            "House price in Bentong?",
         )
         for text in buyers:
             self.assertEqual(category_evidence(text), "buyer", text)
+        self.assertNotEqual(category_evidence("Saya ada tanah, harga berapa boleh jual?"), "buyer")
+        self.assertIn(category_evidence("Saya ada tanah, harga berapa boleh jual?"), {None, "seller"})
+        self.assertIsNone(category_evidence("our house price"))
+        self.assertNotEqual(category_evidence("我的地价格多少可以卖？"), "buyer")
+        self.assertIn(category_evidence("我的地价格多少可以卖？"), {None, "seller"})
         bare = (
             "any land available in Bentong?",
             "ada tanah di Raub?",

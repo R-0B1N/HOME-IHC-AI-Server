@@ -410,9 +410,12 @@ def category_evidence(text: str) -> Optional[str]:
         raw,
         re.IGNORECASE,
     )
-    owned = re.search(r"\b(?:saya punya|milik saya|tanah saya|rumah saya)\b", raw, re.IGNORECASE)
-    if price_words and property_noun and not rent_words and not owned:
+    owned = _owner_price_context(raw)
+    sell_words = _sell_words(raw)
+    if price_words and property_noun and not rent_words and not owned and not sell_words:
         return "buyer"
+    if sell_words and not re.search(r"\buntuk dijual\b|\bfor sale\b|卖吗|有没有卖", raw, re.IGNORECASE):
+        return "seller"
     if is_explicit_buy(raw) or re.search(
         r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家"
         r"|\buntuk dijual\b|\bfor sale\b|asking price|harga jualan"
@@ -422,14 +425,37 @@ def category_evidence(text: str) -> Optional[str]:
         re.IGNORECASE,
     ):
         return "buyer"
-    owned = re.search(r"\b(?:saya punya|milik saya|tanah saya|rumah saya)\b", raw, re.IGNORECASE)
     if (
-        not owned
+        not _owner_price_context(raw)
+        and not _sell_words(raw)
         and re.search(r"\bharga\b", raw, re.IGNORECASE)
         and re.search(r"\b(?:tanah|rumah|kedai|durian)\b", raw, re.IGNORECASE)
     ):
         return "buyer"
     return None
+
+
+def _owner_price_context(text: str) -> bool:
+    """Ownership wording that must not turn a price question into a buyer lock."""
+    raw = _clean(text)
+    return bool(re.search(
+        r"\b(?:saya punya|milik saya|tanah saya|rumah saya|kami punya)\b"
+        r"|\bsaya ada\b.{0,24}\b(?:tanah|rumah|kedai|lot)\b"
+        r"|\b(?:my|our|mine)\b.{0,24}\b(?:land|house|shop|lot|property|rumah|tanah|kedai)\b"
+        r"|\bi have (?:a|an|some)\b.{0,16}\b(?:land|house|shop|lot|property)\b"
+        r"|(?:我的|我有|我家).{0,12}(?:地|房|店|屋)",
+        raw,
+        re.IGNORECASE,
+    ))
+
+
+def _sell_words(text: str) -> bool:
+    raw = _clean(text)
+    return bool(re.search(
+        r"\b(?:sell|selling|jual|menjual|dijual|boleh jual)\b|卖|出售",
+        raw,
+        re.IGNORECASE,
+    ))
 
 
 def is_explicit_renter(text: str) -> bool:
