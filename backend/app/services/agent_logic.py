@@ -1625,6 +1625,25 @@ def _simple_post_handover_answer(text: str, language: str, collected: dict, sess
     return None
 
 
+def reassert_locked_persona(session: dict, own_words: str = "") -> None:
+    """CRM category, current agent, and later labels follow the locked persona."""
+    if not isinstance(session, dict):
+        return
+    locked = str(session.get("persona_locked") or "").strip().lower()
+    if locked == "renter":
+        locked = "tenant"
+    if locked not in {"buyer", "seller", "landlord", "tenant", "agent"}:
+        return
+    from app.services.role_contract import category_evidence
+
+    evidence = category_evidence(own_words or "")
+    if evidence and evidence != locked:
+        return
+    collected = session.setdefault("collected_data", {})
+    collected["customer_category"] = locked
+    session["current_agent"] = "RENTER" if locked == "tenant" else locked.upper()
+
+
 def _apply_persona(session: dict, collected: dict, category: str) -> None:
     kept = "tenant" if category in {"tenant", "renter"} else category
     session["persona_locked"] = kept
@@ -2222,7 +2241,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if explicit_category == "seller":
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
-    _lock_explicit_persona(session, collected_data, own_words or raw_text, explicit_category)
+    _lock_explicit_persona(session, collected_data, own_words, explicit_category)
     locked_now = str(session.get("persona_locked") or "").strip().lower()
     if locked_now in {"buyer", "seller", "landlord", "tenant", "agent"}:
         collected_data["customer_category"] = "tenant" if locked_now == "tenant" else locked_now
@@ -2233,7 +2252,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         re.IGNORECASE,
     ):
         collected_data["unidentified_listing_ref"] = True
-    _restore_held_category(session, collected_data, own_words or raw_text)
+    _restore_held_category(session, collected_data, own_words)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
     # Persist every extracted field before the intake selector reads the session.
     session["collected_data"] = collected_data
@@ -2456,6 +2475,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             collected_data["customer_category"] = _active_role
 
     _record_sign_enquiry(session, collected_data, raw_text, images, sign_contact)
+    reassert_locked_persona(session, own_words)
 
     # Check if user explicitly wants to switch criteria
     is_switching_context = is_intent_switch or any(phrase in raw_text.lower() for phrase in [
@@ -2526,7 +2546,8 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                     continue
             collected_data[k] = v
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
-    _restore_held_category(session, collected_data, own_words or raw_text)
+    _restore_held_category(session, collected_data, own_words)
+    reassert_locked_persona(session, own_words)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
 
     is_out_of_context = llm_analysis.get("is_out_of_context", False)

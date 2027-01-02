@@ -517,6 +517,11 @@ def run_scenario(
                 }
                 webhook_result = asyncio.run(webhooks_module.chatwoot_webhook(_request(payload)))
                 outcome = webhook_result.get("status") if isinstance(webhook_result, dict) else "message_updated"
+                blocked = isinstance(webhook_result, dict) and webhook_result.get("outbound_blocked")
+                processed = {
+                    "status": outcome or "undeliverable",
+                    "reason": "outbound_blocked_131026" if blocked or outcome in {"undeliverable", "duplicate"} else (webhook_result.get("reason") if isinstance(webhook_result, dict) else ""),
+                }
                 extra_events.append("message_updated")
                 new_events = events[before:]
                 replies = [item.get("content") or "" for item in new_events if item.get("kind") == "customer_message"]
@@ -765,7 +770,11 @@ def _lead_fields(phone: str) -> Dict[str, Any]:
         collected = {}
     answers = collected.get("tenant_answers") if isinstance(collected.get("tenant_answers"), dict) else {}
     return {
-        "category": collected.get("customer_category") or session.get("current_agent"),
+        "category": (
+            session.get("persona_locked")
+            or collected.get("customer_category")
+            or session.get("current_agent")
+        ),
         "location": collected.get("location") or collected.get("buyer_location"),
         "property_type": collected.get("property_type") or collected.get("buyer_property_type"),
         "budget": (

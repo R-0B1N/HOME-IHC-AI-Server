@@ -1845,6 +1845,12 @@ class ConversationQueueProcessor:
                 turn_intent=turn_intent,
             )
             session = agent_result.get("updated_session", session)
+            try:
+                from app.services.agent_logic import reassert_locked_persona, strip_vision_artifacts
+
+                reassert_locked_persona(session, strip_vision_artifacts(final_prompt_text or ""))
+            except Exception:
+                pass
             if low_signal and prior_agent:
                 session["current_agent"] = prior_agent
                 if prior_category is not None:
