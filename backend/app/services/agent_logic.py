@@ -1179,8 +1179,33 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     kind_ms = _localized_subtype(item, "ms")
     kind_zh = _localized_subtype(item, "zh")
     acre_bit = ""
-    if acres not in (None, ""):
-        acre_bit = f"{float(acres):g}"
+    area_unit = "acres"
+    try:
+        acres_value = float(acres) if acres not in (None, "") else 0
+    except (TypeError, ValueError):
+        acres_value = 0
+    if acres_value > 0:
+        acre_bit = f"{acres_value:g}"
+    else:
+        house = bool(re.search(
+            r"house|rumah|terrace|semi-d|bungalow|condo|apartment|residence",
+            " ".join(str(item.get(key) or "") for key in ("title", "property_type_sub")),
+            re.IGNORECASE,
+        ))
+        sqft = item.get("built_up_area_sqft") or item.get("land_area_sqft")
+        try:
+            sqft_value = float(sqft) if sqft not in (None, "") else 0
+        except (TypeError, ValueError):
+            sqft_value = 0
+        if house and sqft_value > 0:
+            acre_bit = f"{sqft_value:g}"
+            area_unit = "sqft"
+    listing_town = str(item.get("city") or item.get("area") or "").strip()
+    if not listing_town:
+        title_towns = stated_towns(item.get("title") or "")
+        listing_town = title_towns[0] if title_towns else ""
+    if listing_town:
+        town = listing_town
     price_bit = ""
     try:
         if price not in (None, "") and float(price) > 0:
@@ -1190,7 +1215,7 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     if language == "ms":
         bits = [part for part in (
             f"{kind_ms or 'Hartanah'}",
-            f"{acre_bit} ekar" if acre_bit else "",
+            (f"{acre_bit} {'kps' if area_unit == 'sqft' else 'ekar'}" if acre_bit else ""),
             f"di {town}" if town else "",
             price_bit,
         ) if part]
@@ -1198,14 +1223,14 @@ def _listing_line(item: dict, language: str, town: str) -> str:
     if language == "zh":
         bits = [part for part in (
             f"{_zh_town(town)}" if town else "",
-            f"{acre_bit}英亩" if acre_bit else "",
+            (f"{acre_bit}{'平方尺' if area_unit == 'sqft' else '英亩'}" if acre_bit else ""),
             kind_zh or "房产",
             price_bit,
         ) if part]
         return "，".join(bits)
     bits = [title or kind or "Listing"]
     if acre_bit:
-        bits.append(f"{acre_bit} acres")
+        bits.append(f"{acre_bit} {area_unit}")
     if town:
         bits.append(town)
     if price_bit:
@@ -1283,9 +1308,10 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
             listings = search_properties({"location": town, "query_text": crop, "raw_text": session.get("last_customer_text") or ""}, limit=8) or []
         except Exception:
             listings = []
-    from app.services.db_services import filter_listings_for_enquiry
+    from app.services.db_services import filter_listings_for_enquiry, filter_listings_to_town
 
     listings = filter_listings_for_enquiry(listings, criteria)
+    listings = filter_listings_to_town(listings, town)
     listings = _rank_listings(listings, crop)
     lines = []
     for item in listings[:3]:
@@ -2671,6 +2697,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             has_any_criteria = any(v for v in primary_crit.values() if v and str(v).lower() not in ["none", "null", ""])
             if has_any_criteria:
                 available_properties = search_properties(primary_crit, limit=5)
+                from app.services.db_services import filter_listings_to_town
+
+                available_properties = filter_listings_to_town(available_properties, primary_crit.get("location"))
             
             # Search DB for hybrid dual-purpose options (e.g. shop-house / rumah kedai) if applicable
             if memory_context.get("hybrid_opportunity") and primary_crit.get("location"):
@@ -2680,6 +2709,9 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                 hybrid_crit["transaction"] = primary_crit.get("transaction")
                 hybrid_crit["role"] = primary_crit.get("role")
                 hybrid_properties = search_properties(hybrid_crit, limit=3)
+                from app.services.db_services import filter_listings_to_town
+
+                hybrid_properties = filter_listings_to_town(hybrid_properties, hybrid_crit.get("location"))
 
     # Record presented properties into session for memory & dashboard display
     all_presented = available_properties + hybrid_properties
@@ -3093,14 +3125,22 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             "ms": "Kawasan mana yang anda minati?",
             "zh": "您想看哪个地区？",
         }.get(customer_lang or "en", "Which area are you looking in?")
-    if customer_towns and response_text:
+    reply_towns = list(customer_towns)
+    stored_town = str(collected_data.get("location") or collected_data.get("buyer_location") or "").strip()
+    if stored_town and _location_is_usable(session, stored_town, own_words or raw_text):
+        if stored_town not in reply_towns:
+            reply_towns.append(stored_town.title() if stored_town.islower() else stored_town)
+    if reply_towns and response_text:
+        allowed = {town.lower() for town in reply_towns}
+        if "bentong" in allowed:
+            allowed.add("karak")
         kept_sentences = []
         for sentence in re.split(r"(?<=[.!?])\s+", response_text):
             mentioned = stated_towns(sentence)
-            if mentioned and not any(town in customer_towns for town in mentioned):
+            if mentioned and not any(town.lower() in allowed for town in mentioned):
                 continue
             kept_sentences.append(sentence)
-        response_text = " ".join(kept_sentences)
+        response_text = " ".join(kept_sentences).strip()
 
     filled_questions = []
     if collected_data.get("budget") or collected_data.get("buyer_budget") or collected_data.get("buyer_budget_grounded"):

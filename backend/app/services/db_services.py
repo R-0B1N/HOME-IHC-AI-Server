@@ -659,11 +659,32 @@ def wanted_listing_transaction(criteria: dict) -> str:
     if role in {"buyer", "sale"}:
         return "sale"
     blob = " ".join(str(criteria.get(key) or "") for key in ("query_text", "raw_text", "enquiry")).lower()
-    if re.search(r"\b(?:rent|sewa|tenant)\b|租", blob) and not re.search(r"\b(?:buy|beli|sale|jual)\b|买", blob):
+    if re.search(r"\b(?:rent|sewa|disewa|menyewa|tenant)\b|untuk disewa|租(?!金)", blob) and not re.search(
+        r"\b(?:buy|beli|membeli|sale|jual|sewakan)\b|买", blob
+    ):
         return "rent"
     if re.search(r"\b(?:buy|beli|buyer|sale)\b|买", blob):
         return "sale"
     return ""
+
+
+def filter_listings_to_town(listings: list, town) -> list:
+    """Keep a listing only when its own town, area, title, or corpus names the searched town."""
+    wanted = str(town or "").strip()
+    if not wanted or wanted.lower() in {"none", "null", "all", "any"}:
+        return list(listings or [])
+    kept = []
+    needle = wanted.lower()
+    for item in listings or []:
+        if not isinstance(item, dict):
+            continue
+        blob = " ".join(
+            str(item.get(key) or "")
+            for key in ("city", "area", "state", "street_address", "title", "search_corpus_markdown")
+        ).lower()
+        if needle in blob:
+            kept.append(item)
+    return kept
 
 
 def filter_listings_for_enquiry(listings: list, criteria: dict) -> list:
@@ -850,9 +871,13 @@ def search_properties(criteria: dict, limit: int = 10) -> list:
                 "asking_price_myr": p.asking_price_myr,
                 "monthly_rental_income_myr": p.monthly_rental_income_myr,
                 "city": p.city,
+                "area": p.area,
                 "state": p.state,
                 "acres": p.land_area_acres,
+                "land_area_acres": p.land_area_acres,
+                "land_area_sqft": p.land_area_sqft,
                 "built_up_area_sqft": p.built_up_area_sqft,
+                "search_corpus_markdown": p.search_corpus_markdown,
                 "property_type_sub": p.property_type_sub,
                 "property_category": p.property_category or [],
                 "power_supply_amp": p.power_supply_amp,
@@ -863,7 +888,9 @@ def search_properties(criteria: dict, limit: int = 10) -> list:
             }
             for p in results
         ]
-        return filter_listings_for_enquiry(found, criteria or {})[:limit]
+        found = filter_listings_for_enquiry(found, criteria or {})
+        found = filter_listings_to_town(found, (criteria or {}).get("location"))
+        return found[:limit]
     except Exception as e:
         logger.error(f"Error searching properties: {e}")
         return []

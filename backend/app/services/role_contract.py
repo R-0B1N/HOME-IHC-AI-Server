@@ -29,6 +29,7 @@ TOWNS = (
     "triang",
     "kota bharu",
     "kuala lipis",
+    "jerantut",
 )
 
 TYPE_WORDS = (
@@ -124,11 +125,14 @@ _EXPLICIT_BUY = re.compile(
     r"|\bi(?:'m| am) buying\b"
     r"|\bto buy\b"
     r"|\bnak beli\b"
+    r"|\bmahu beli\b"
+    r"|\bmembeli\b"
     r"|\bbeli\b"
     r"|\bsaya (?:nak |hendak )?beli\b"
     r"|想买"
     r"|要买"
     r"|我要买"
+    r"|购买"
     r"|买"
     r")",
     re.IGNORECASE,
@@ -140,9 +144,21 @@ _EXPLICIT_LANDLORD = re.compile(
     r"|\bto let (?:my|our|the)\b"
     r"|\bsewakan\b"
     r"|\bnak sewa(?:kan)? keluar\b"
+    r"|\b(?:rumah|rumah saya|saya punya|milik saya)\b.{0,40}\b(?:untuk )?disewakan\b"
+    r"|\brumah saya\b.{0,30}(?:\b(?:nak|untuk)\s+)?(?:disewa(?:kan)?|sewa)\b"
+    r"|\bsaya ada\b.{0,24}\b(?:rumah|kedai|hartanah)\b.{0,24}(?:\b(?:nak|untuk)\s+)?(?:disewa(?:kan)?|sewa)\b"
+    r"|\b(?:saya punya|milik saya)\b.{0,40}\b(?:untuk )?disewa(?:kan)?\b"
+    r"|(?:我有|我的|我家).{0,12}(?:店屋|店面|公寓|单位|房子|房|屋|店|地).{0,12}(?:出租|租出去|招租)"
+    r"|租出去"
+    r"|招租"
     r"|出租我"
     r"|我要出租"
     r")",
+    re.IGNORECASE,
+)
+
+_OWNER_RENT_STATEMENT = re.compile(
+    r"(?:房子|店屋|店面|单位|房)出租[，,。\s]*月租\s*(?:RM)?\d",
     re.IGNORECASE,
 )
 
@@ -162,9 +178,17 @@ _EXPLICIT_RENTER = re.compile(
     r"|\bto rent\b"
     r"|\bnak sewa\b"
     r"|\bsaya (?:nak |hendak )?sewa\b"
+    r"|\bmenyewa\b"
+    r"|\buntuk disewa\b"
+    r"|\bdisewa\b"
+    r"|\bcari rumah sewa\b"
+    r"|\bsewa\b"
     r"|想租"
     r"|要租"
     r"|我要租"
+    r"|租房"
+    r"|出租"
+    r"|租(?!金)"
     r")",
     re.IGNORECASE,
 )
@@ -294,7 +318,12 @@ def is_explicit_seller_statement(text: str) -> bool:
 
 
 def is_explicit_buy(text: str) -> bool:
-    return bool(_EXPLICIT_BUY.search(_clean(text)))
+    raw = _clean(text)
+    if _EXPLICIT_BUY.search(raw):
+        return True
+    looking = re.search(r"\bcari\b.{0,40}\b(?:tanah|rumah|kedai)\b", raw, re.IGNORECASE)
+    priced = re.search(r"\b(?:bajet|budget|harga)\b|(?:rm|myr)\s*\d|\d+\s*k\b", raw, re.IGNORECASE)
+    return bool(looking and priced)
 
 
 def is_explicit_landlord(text: str) -> bool:
@@ -302,7 +331,11 @@ def is_explicit_landlord(text: str) -> bool:
     raw = _clean(text)
     if not raw or re.search(r"\bsell\b|\bjual\b|出售", raw, re.IGNORECASE):
         return False
-    return bool(_EXPLICIT_LANDLORD.search(raw))
+    if _EXPLICIT_LANDLORD.search(raw):
+        return True
+    if re.search(r"吗|？|\?|多少", raw):
+        return False
+    return bool(_OWNER_RENT_STATEMENT.search(raw))
 
 
 def own_landlord_rent(text: str) -> Optional[str]:
@@ -338,10 +371,19 @@ def category_evidence(text: str) -> Optional[str]:
     if is_explicit_seller_statement(raw):
         return "seller"
     listing = is_listing_question(raw) or bool(re.search(r"租金|多少钱|how much", raw, re.IGNORECASE))
-    if is_explicit_renter(raw) or (
+    rent_seek = is_explicit_renter(raw) or bool(re.search(
+        r"\buntuk disewa\b|\bdisewa\b|\bmenyewa\b|\bcari rumah sewa\b|租房|出租|租(?!金)",
+        raw,
+        re.IGNORECASE,
+    ))
+    if rent_seek or (
         not listing and re.search(r"\brent\b|\bsewa\b|租|\blooking to rent\b", raw, re.IGNORECASE)
     ):
-        if re.search(r"\bis it for rent\b|\bfor rent\s*\?", raw, re.IGNORECASE) and not is_explicit_renter(raw):
+        if re.search(r"\bis it for rent\b", raw, re.IGNORECASE) and not rent_seek:
+            return None
+        if re.search(r"\bfor rent\s*\?", raw, re.IGNORECASE) and not rent_seek and not re.search(
+            r"\b(?:any|houses?|looking|want|need)\b", raw, re.IGNORECASE
+        ):
             return None
         return "tenant"
     if is_explicit_buy(raw) or re.search(
@@ -356,9 +398,8 @@ def category_evidence(text: str) -> Optional[str]:
 def is_explicit_renter(text: str) -> bool:
     """The customer wants to rent a place. 'Is it for rent?' is a listing question."""
     raw = _clean(text)
-    if re.search(r"\bis it for rent\b|\bfor rent\s*\?", raw, re.IGNORECASE):
-        if not _EXPLICIT_RENTER.search(raw):
-            return False
+    if re.search(r"\bis it for rent\b", raw, re.IGNORECASE) and not _EXPLICIT_RENTER.search(raw):
+        return False
     return bool(_EXPLICIT_RENTER.search(raw))
 
 
