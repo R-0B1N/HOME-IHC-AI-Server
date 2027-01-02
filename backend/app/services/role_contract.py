@@ -387,10 +387,15 @@ def category_evidence(text: str) -> Optional[str]:
             return None
         return "tenant"
     if is_explicit_buy(raw) or re.search(
-        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家",
+        r"\bpersonal buyer\b|\bpembeli peribadi\b|个人买家|\bi am a buyer\b|\bi'm a buyer\b|我是买家"
+        r"|\buntuk dijual\b|\bfor sale\b|asking price|harga jualan"
+        r"|\b(?:nak|mahu)\b.{0,24}\btanah\b"
+        r"|卖吗|有没有卖",
         raw,
         re.IGNORECASE,
     ):
+        return "buyer"
+    if re.search(r"\bharga\b", raw, re.IGNORECASE) and re.search(r"\b(?:tanah|rumah|kedai|durian)\b", raw, re.IGNORECASE):
         return "buyer"
     return None
 

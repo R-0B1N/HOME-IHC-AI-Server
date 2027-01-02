@@ -1313,6 +1313,7 @@ def _deterministic_listing_reply(collected: dict, language: str, session: dict) 
     listings = filter_listings_for_enquiry(listings, criteria)
     listings = filter_listings_to_town(listings, town)
     listings = _rank_listings(listings, crop)
+    listings = filter_listings_to_town(listings, town)
     lines = []
     for item in listings[:3]:
         if not isinstance(item, dict):
@@ -2389,10 +2390,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             session["current_agent"] = "RENTER"
             session.setdefault("renter_track", {})["status"] = "active"
         else:
+            from app.services.role_contract import category_evidence
+
             buyer_track["status"] = "active"
             buyer_track["last_active"] = datetime.datetime.utcnow().isoformat()
-            session["current_agent"] = "BUYER"
-            collected_data["customer_category"] = "buyer"
+            if category_evidence(own_words or raw_text or "") == "buyer" or explicit_category == "buyer":
+                session["current_agent"] = "BUYER"
+                collected_data["customer_category"] = "buyer"
     elif turn_intent in ["agent_inquiry", "agent"] and re.search(
         r"\b(?:i(?:'m| am) an agent|agency|ren\s*\d+|ejen|broker)\b|中介|经纪",
         str(own_words or raw_text or ""),
@@ -2420,6 +2424,13 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if locked_now in {"buyer", "seller", "landlord", "tenant", "agent"}:
         collected_data["customer_category"] = "tenant" if locked_now == "tenant" else locked_now
         session["current_agent"] = "RENTER" if locked_now == "tenant" else locked_now.upper()
+    elif str(collected_data.get("customer_category") or "").strip().lower() == "buyer":
+        from app.services.role_contract import category_evidence
+
+        if category_evidence(own_words or raw_text or "") != "buyer" and explicit_category != "buyer":
+            collected_data.pop("customer_category", None)
+            if str(session.get("current_agent") or "").upper() == "BUYER":
+                session["current_agent"] = "GENERAL"
     if re.search(
         r"\b(?:listing|link|screenshot|saw your|this property|this land)\b|链接|截图",
         own_words or raw_text or "",
@@ -3140,7 +3151,10 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
             if mentioned and not any(town.lower() in allowed for town in mentioned):
                 continue
             kept_sentences.append(sentence)
-        response_text = " ".join(kept_sentences).strip()
+        dropped_reply = " ".join(kept_sentences).strip()
+        if dropped_reply != response_text:
+            session["reply_sentences_dropped"] = True
+        response_text = dropped_reply
 
     filled_questions = []
     if collected_data.get("budget") or collected_data.get("buyer_budget") or collected_data.get("buyer_budget_grounded"):

@@ -684,7 +684,15 @@ def filter_listings_to_town(listings: list, town) -> list:
         ).lower()
         if needle in blob:
             kept.append(item)
+    kept.sort(key=lambda item: 0 if _listing_town_is_exact(item, needle) else 1)
     return kept
+
+
+def _listing_town_is_exact(item: dict, needle: str) -> bool:
+    """True when the listing's own city or area is the searched town."""
+    city = str(item.get("city") or "").strip().lower()
+    area = str(item.get("area") or "").strip().lower()
+    return city == needle or area == needle or needle in city.split() or needle in area.split()
 
 
 def filter_listings_for_enquiry(listings: list, criteria: dict) -> list:

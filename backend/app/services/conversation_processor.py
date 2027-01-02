@@ -522,9 +522,14 @@ def finalize_customer_reply(text: str, session: Optional[dict] = None, turn_text
         _sim_event("empty_reply_fallback")
     if _reply_needs_photo_ack(reply, photo_ack, "en" if asked_english else language):
         reply = photo_ack
-    if not photo_ack:
-        reply = ensure_listing_closing_question(reply, session, "en" if asked_english else language)
-        reply = ensure_tenant_step_reply(reply, session, "en" if asked_english else language)
+    target_language = "en" if asked_english else language
+    if _photo_or_card_turn(session, turn):
+        return _photo_turn_reply(reply, session, target_language, turn, "")
+    dropped = bool(changed) or bool(session.pop("reply_sentences_dropped", False))
+    reply = ensure_listing_closing_question(reply, session, target_language)
+    reply = ensure_tenant_step_reply(reply, session, target_language, turn)
+    if dropped:
+        reply = ensure_reply_has_question(reply, session, target_language, turn)
     return reply
 
 
@@ -558,23 +563,107 @@ def ensure_listing_closing_question(text: str, session: Optional[dict] = None, l
     return f"{body} {question}".strip()
 
 
-def ensure_tenant_step_reply(text: str, session: Optional[dict] = None, language: str = "en") -> str:
+def _photo_or_card_turn(session: dict, turn_text: str) -> bool:
+    """A photo, a business card, or a photo-pending turn is not an intake turn."""
+    turn = str(turn_text or "")
+    low = turn.lower()
+    if any(marker in low for marker in ("business card", "kad nama", "名片")):
+        return True
+    if "name card" in low and "no name card" not in low and (
+        _turn_has_image(turn) or "photo shows" in low
+    ):
+        return True
+    if _turn_has_image(turn):
+        return True
+    return bool(session.get("photo_invite_sent")) and " ".join(low.split()) in {
+        "sure", "ok", "okay", "yes", "ya", "boleh", "好", "好的",
+    }
+
+
+def _business_card_reply(language: str) -> str:
+    return {
+        "ms": "Terima kasih, saya nampak kad nama itu. Saya sudah catat butiran hubungan.",
+        "zh": "谢谢，我看到这张名片了。我已经记下联系资料。",
+    }.get(language, "Thanks, I can see the business card. I have noted the contact details.")
+
+
+def _photo_turn_reply(reply: str, session: dict, language: str, turn_text: str, photo_ack: str) -> str:
+    """Photo and business-card turns keep the photo reply and do not add a qualification question."""
+    if photo_ack:
+        return photo_ack
+    low_turn = str(turn_text or "").lower()
+    card = any(marker in low_turn for marker in ("business card", "name card", "kad nama", "名片")) or bool(
+        session.get("business_card_turn")
+    )
+    if card:
+        return _business_card_reply(language)
+    return str(reply or "").strip()
+
+
+def ensure_reply_has_question(text: str, session: Optional[dict] = None, language: str = "en", turn_text: str = "") -> str:
+    """After a sentence is dropped, a reply with no question gets exactly one next question."""
+    session = session if isinstance(session, dict) else {}
+    reply = str(text or "").strip()
+    if not reply or session.get("handover_event_fired"):
+        return reply
+    if "assigned agent will contact you" in reply.lower() or "mecard.my" in reply:
+        return reply
+    if _photo_or_card_turn(session, turn_text) or _opening_card(session, turn_text):
+        return reply
+    if "?" in reply or "？" in reply:
+        return reply
+    collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+    role = str(session.get("persona_locked") or collected.get("customer_category") or "buyer")
+    lang = language if language in {"en", "ms", "zh"} else "en"
+    from app.services.qualification_questions import next_qualification_question
+    from app.services.agent_logic import LISTING_SELECTOR_QUESTION
+
+    key, question = next_qualification_question(role, collected, lang, last_key=None, advance=False)
+    if not question:
+        question = LISTING_SELECTOR_QUESTION.get(lang, LISTING_SELECTOR_QUESTION["en"])
+        key = "listing_choice"
+    session["last_asked_field"] = key
+    return f"{reply} {question}".strip()
+
+
+def ensure_tenant_step_reply(text: str, session: Optional[dict] = None, language: str = "en", turn_text: str = "") -> str:
     """A tenant hears the next signed step, and not budget, before Step 2 and Step 3 are answered."""
     session = session if isinstance(session, dict) else {}
     reply = str(text or "").strip()
+    if _photo_or_card_turn(session, turn_text) or session.get("handover_event_fired"):
+        return reply
     collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
     role = str(session.get("persona_locked") or collected.get("customer_category") or "").strip().lower()
-    if role not in {"tenant", "renter"} or session.get("handover_event_fired"):
+    if role not in {"tenant", "renter"}:
+        from app.services.role_contract import category_evidence
+
+        role = str(category_evidence(turn_text) or "").strip().lower()
+    if role not in {"tenant", "renter"}:
         return reply
     from app.services.qualification_questions import next_qualification_question
 
     lang = language if language in {"en", "ms", "zh"} else "en"
-    key, question = next_qualification_question("tenant", collected, lang, last_key=None, advance=False)
-    if not question or key in {"budget", "rent_budget"}:
+    asked = dict(collected)
+    if not asked.get("property_type") and re.search(r"\bhouses?\b|\brumah\b|住宅|房子", turn_text or "", re.IGNORECASE):
+        asked["property_type"] = "House"
+    if not asked.get("location"):
+        from app.services.role_contract import stated_towns
+
+        towns = stated_towns(turn_text or "")
+        if towns:
+            asked["location"] = towns[0]
+    key, question = next_qualification_question("tenant", asked, lang, last_key=None, advance=False)
+    if not question or key in {"budget", "monthly_budget", "rent_budget"}:
         return reply
-    asks_budget = bool(re.search(r"budget|bajet|预算", reply, re.IGNORECASE))
+    asks_budget = bool(re.search(
+        r"budget|bajet|预算|monthly budget|rental budget|preferred monthly|"
+        r"bajet sewa|bajet sewaan|sewa bulanan|sewaan bulanan",
+        reply,
+        re.IGNORECASE,
+    ))
     shows_listing = bool(re.search(
-        r"here are matching listings|berikut ialah hartanah|以下是符合的房产|RM\s*\d",
+        r"here are matching listings|berikut ialah hartanah|以下是符合的房产|RM\s*\d|"
+        r"semi-d|taman mutiara|for rent",
         reply,
         re.IGNORECASE,
     ))
@@ -3163,6 +3252,19 @@ class ConversationQueueProcessor:
         locked_persona = str(session.get("persona_locked") or "").strip().lower()
         if locked_persona in {"buyer", "seller", "tenant", "landlord", "agent", "renter"}:
             intent = "tenant" if locked_persona in {"tenant", "renter"} else locked_persona
+        else:
+            from app.services.role_contract import category_evidence
+
+            evidence = category_evidence(getattr(self, "_turn_text", "") or "")
+            if evidence:
+                intent = evidence
+            else:
+                collected = session.get("collected_data") if isinstance(session.get("collected_data"), dict) else {}
+                held = str(collected.get("customer_category") or "").strip().lower()
+                if held in {"buyer", "seller", "tenant", "landlord", "agent", "renter"}:
+                    intent = "tenant" if held in {"tenant", "renter"} else held
+                elif str(intent or "").strip().lower() in {"buyer", "seller", "tenant", "landlord", "renter"}:
+                    intent = "general"
         assignee_email = agent_result.get("assignee_email")
         self.persist_state_and_labels(
             conversation_id=conversation_id,
