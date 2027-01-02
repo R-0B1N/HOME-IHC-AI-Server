@@ -586,6 +586,16 @@ class MultiIntentMemoryTracker:
                 if cust:
                     from app.services.customer_classification import enforce_classification_lock
                     enforce_classification_lock(session)
+                    locked = str(session.get("persona_locked") or "").strip().lower()
+                    if locked in {"buyer", "seller", "landlord", "tenant", "agent", "renter"}:
+                        from app.services.role_contract import category_evidence
+
+                        evidence = category_evidence(strip_vision_artifacts(session.get("last_customer_text") or ""))
+                        kept = "tenant" if locked in {"tenant", "renter"} else locked
+                        if not evidence or evidence == kept:
+                            collected = session.setdefault("collected_data", {})
+                            collected["customer_category"] = kept
+                            session["current_agent"] = "RENTER" if kept == "tenant" else kept.upper()
                     meta = dict(cust.metadata_json or {})
                     meta["requirements_profile"] = session.get("requirements_profile")
                     meta["intent_progression"] = session.get("intent_progression")
@@ -1615,31 +1625,38 @@ def _simple_post_handover_answer(text: str, language: str, collected: dict, sess
     return None
 
 
+def _apply_persona(session: dict, collected: dict, category: str) -> None:
+    kept = "tenant" if category in {"tenant", "renter"} else category
+    session["persona_locked"] = kept
+    collected["customer_category"] = kept
+    session["current_agent"] = "RENTER" if kept == "tenant" else kept.upper()
+
+
 def _lock_explicit_persona(session: dict, collected: dict, text: str, explicit_category) -> None:
     """Keep the persona the customer stated. A later classifier label cannot replace it."""
-    from app.services.role_contract import assess_turn, is_explicit_seller_statement
+    from app.services.role_contract import category_evidence
 
     stated = (explicit_category or "").strip().lower()
-    assessed = str(assess_turn(text).get("role") or "").strip().lower()
-    if assessed == "renter":
-        assessed = "tenant"
+    if stated == "renter":
+        stated = "tenant"
+    evidence = category_evidence(text)
     locked = str(session.get("persona_locked") or "").strip().lower()
-    contrary = assessed in {"buyer", "seller", "landlord", "tenant", "agent"} and locked and assessed != locked
-    if locked and not contrary and not (assessed == "seller" and is_explicit_seller_statement(text) and locked != "seller"):
-        kept = "tenant" if locked in {"tenant", "renter"} else locked
-        collected["customer_category"] = kept
-        session["current_agent"] = "RENTER" if kept == "tenant" else kept.upper()
+    if locked == "renter":
+        locked = "tenant"
+    if locked in {"buyer", "seller", "landlord", "tenant", "agent"}:
+        if evidence and evidence != locked:
+            _apply_persona(session, collected, evidence)
+            return
+        _apply_persona(session, collected, locked)
         return
-    chosen = stated or (assessed if assessed in {"buyer", "seller", "landlord", "tenant", "agent"} else "")
+    chosen = evidence or (stated if stated in {"buyer", "seller", "landlord", "tenant", "agent"} else "")
     if chosen:
-        session["persona_locked"] = chosen
-        collected["customer_category"] = chosen
-        session["current_agent"] = "RENTER" if chosen == "tenant" else chosen.upper()
+        _apply_persona(session, collected, chosen)
 
 
 def _restore_held_category(session: dict, collected: dict, text: str) -> None:
     """A classifier label must not replace a role the customer already stated."""
-    from app.services.role_contract import assess_turn, own_landlord_rent
+    from app.services.role_contract import category_evidence, own_landlord_rent
 
     prior = str(session.get("_category_before_turn") or "").strip().lower()
     locked = str(session.get("persona_locked") or "").strip().lower()
@@ -1647,13 +1664,9 @@ def _restore_held_category(session: dict, collected: dict, text: str) -> None:
         prior = locked
     if prior not in {"buyer", "landlord", "tenant", "renter", "agent", "broker", "seller"}:
         return
-    role = assess_turn(text).get("role")
-    explicit_switch = role in {"seller", "landlord", "buyer", "tenant", "agent"} and role != prior
-    if prior in {"agent", "broker"} and not is_explicit_seller_statement(text) and role != "agent":
-        explicit_switch = False
-    if explicit_switch:
-        return
-    if role not in {"none", "", "ambiguous"} and prior not in {"agent", "broker"}:
+    evidence = category_evidence(text)
+    held = "tenant" if prior in {"tenant", "renter"} else prior
+    if evidence and evidence != held:
         return
     kept = "tenant" if prior in {"tenant", "renter"} else prior
     collected["customer_category"] = kept
@@ -2209,7 +2222,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
     if explicit_category == "seller":
         raw_text = raw_text if is_explicit_seller_statement(raw_text) else f"I am a seller. {raw_text}"
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
-    _lock_explicit_persona(session, collected_data, raw_text, explicit_category)
+    _lock_explicit_persona(session, collected_data, own_words or raw_text, explicit_category)
     locked_now = str(session.get("persona_locked") or "").strip().lower()
     if locked_now in {"buyer", "seller", "landlord", "tenant", "agent"}:
         collected_data["customer_category"] = "tenant" if locked_now == "tenant" else locked_now
@@ -2220,7 +2233,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
         re.IGNORECASE,
     ):
         collected_data["unidentified_listing_ref"] = True
-    _restore_held_category(session, collected_data, raw_text)
+    _restore_held_category(session, collected_data, own_words or raw_text)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
     # Persist every extracted field before the intake selector reads the session.
     session["collected_data"] = collected_data
@@ -2513,7 +2526,7 @@ def process_persona_state_machine(phone_number: str, text: str = "", session: di
                     continue
             collected_data[k] = v
     apply_role_evidence(session, collected_data, raw_text, session.get("latest_document_extract"))
-    _restore_held_category(session, collected_data, raw_text)
+    _restore_held_category(session, collected_data, own_words or raw_text)
     _drop_invented_place_and_budget(collected_data, own_words or raw_text)
 
     is_out_of_context = llm_analysis.get("is_out_of_context", False)

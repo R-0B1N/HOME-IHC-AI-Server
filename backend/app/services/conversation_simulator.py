@@ -194,6 +194,78 @@ def _save_registry(store, identity: Dict[str, Any]) -> None:
     )
 
 
+def _reset_fresh_run(identity: Dict[str, Any], store) -> None:
+    """Start a new simulator conversation with no leftover session, lock, or block."""
+    conversation_id = identity.get("conversation_id")
+    phone = str(identity.get("phone") or "")
+    if store is not None and conversation_id is not None:
+        for key in (
+            f"convo_queue_{conversation_id}",
+            f"convo_active_{conversation_id}",
+            f"convo_processing_{conversation_id}",
+            f"human_active:{conversation_id}",
+            f"human_pause_noted:{conversation_id}",
+            f"outbound_blocked:{conversation_id}",
+            f"sim_now:{conversation_id}",
+            _transcript_key(conversation_id),
+        ):
+            try:
+                store.delete(key)
+            except Exception:
+                pass
+    try:
+        from app.services.session_manager import SessionManager
+
+        if phone:
+            SessionManager.reset_session(phone)
+    except Exception:
+        pass
+    try:
+        from app.services.outbound_block import clear_outbound_blocked
+
+        clear_outbound_blocked(conversation_id)
+    except Exception:
+        pass
+    if not phone.startswith("+60000000"):
+        return
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from app.db.models import Customer, SessionLocal
+
+        db = SessionLocal()
+        try:
+            row = db.query(Customer).filter(Customer.id == phone).first()
+            if row is None:
+                return
+            meta = dict(row.metadata_json or {})
+            changed = False
+            for key in (
+                "outbound_blocked",
+                "nurture_stopped",
+                "undeliverable_code",
+                "classification_locked",
+                "locked_category",
+                "handover_completed",
+                "bypass_ai",
+                "manual_bypass_ai",
+            ):
+                if key in meta:
+                    meta.pop(key, None)
+                    changed = True
+            if changed:
+                row.metadata_json = meta
+                try:
+                    flag_modified(row, "metadata_json")
+                except Exception:
+                    pass
+                db.commit()
+        finally:
+            db.close()
+    except Exception:
+        pass
+
+
 def _identity_for(scenario: Dict[str, Any], store) -> Dict[str, Any]:
     requested = scenario.get("conv_id", scenario.get("conversation_id"))
     if requested is None:
@@ -206,6 +278,7 @@ def _identity_for(scenario: Dict[str, Any], store) -> Dict[str, Any]:
             "name": simulated_contact_name(label, seed),
         }
         _save_registry(store, identity)
+        identity["fresh"] = True
         return identity
     conversation_id = int(requested)
     if conversation_id < MIN_CONVERSATION_ID:
@@ -279,6 +352,10 @@ def _markdown(report: Dict[str, Any]) -> str:
             lines.append(turn["text"])
         lines.append("")
         lines.append(f"Outcome: {turn.get('outcome')}")
+        if turn.get("processor_status"):
+            lines.append(f"Processor: {turn.get('processor_status')}")
+        if turn.get("processor_reason"):
+            lines.append(f"Processor reason: {turn.get('processor_reason')}")
         if turn.get("webhook_status"):
             lines.append(f"Webhook: {turn.get('webhook_status')}")
         if turn.get("webhook_reason"):
@@ -325,6 +402,8 @@ def run_scenario(
 
     store = redis_client if redis_client is not None else webhooks_module.redis_client
     identity = _identity_for(scenario or {}, store)
+    if identity.get("fresh"):
+        _reset_fresh_run(identity, store)
     events: List[Dict[str, Any]] = []
     images: Dict[str, bytes] = {}
     capture_token = capture_events.set(events)
@@ -592,19 +671,29 @@ def run_scenario(
             if isinstance(webhook_result, dict):
                 webhook_status = webhook_result.get("status")
                 webhook_reason = str(webhook_result.get("reason") or "")
+            processor_status = None
             processor_reason = ""
             if isinstance(processed, dict):
+                processor_status = processed.get("status")
                 processor_reason = str(processed.get("reason") or "")
             skip_reason = None
             if outcome in {"skipped", "skipped_paused", "error"} and processor_reason:
                 skip_reason = processor_reason
             elif webhook_status in {"skipped", "ignored"}:
                 skip_reason = webhook_reason or str(webhook_status)
+            customer_turn = role in {"", "customer"}
+            if customer_turn and not str(reply or "").strip():
+                silent_reason = processor_reason or skip_reason or webhook_reason or "no customer_message"
+                extra_events.append({"event": "sim_turn_silent", "reason": silent_reason})
+                if not skip_reason:
+                    skip_reason = silent_reason
             report_turns.append({
                 "index": len(report_turns) + 1,
                 "role": role,
                 "text": str(turn.get("text") or ""),
                 "outcome": outcome,
+                "processor_status": processor_status,
+                "processor_reason": processor_reason or None,
                 "skip_reason": skip_reason,
                 "webhook_status": webhook_status,
                 "webhook_reason": webhook_reason or None,
