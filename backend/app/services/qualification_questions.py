@@ -568,6 +568,49 @@ def _with_name(text: str, collected: dict) -> str:
     return f"{name}, {text[0].lower()}{text[1:]}" if text else text
 
 
+def customer_asked_question(turn_text: str) -> bool:
+    turn = str(turn_text or "")
+    if "?" in turn or "？" in turn:
+        return True
+    return bool(re.search(
+        r"\b(?:is|are|does|do|can|could|berapa|ada)\b|吗|呢|多少",
+        turn,
+        re.IGNORECASE,
+    ))
+
+
+def answers_pending_step(last_key: Optional[str], text: str) -> bool:
+    """True when the turn answers the step that was just asked."""
+    raw = " ".join(str(text or "").split())
+    if not last_key or not raw:
+        return False
+    low = raw.lower()
+    patterns = {
+        "renting_for": r"myself|my family|another person|company|sendiri|自己|家人|公司",
+        "tenancy_entity": r"personal|company|peribadi|syarikat|个人|公司",
+        "nationality": r"malaysian|nationality|warganegara|国籍|马来",
+        "full_name": r"name is|nama|名字",
+        "occupation": r"engineer|occupation|job|kerja|职业",
+        "property_type": r"residential|house|commercial|industrial|land|rumah|住宅|商业",
+        "location": r"bentong|raub|temerloh|mentakab|文冬|劳勿",
+        "monthly_budget": r"rm\s*\d|\d+\s*k|budget|bajet",
+        "budget": r"rm\s*\d|\d+\s*k|budget|bajet",
+    }
+    pattern = patterns.get(last_key)
+    if pattern and re.search(pattern, low, re.IGNORECASE):
+        return True
+    if customer_asked_question(raw):
+        return False
+    return len(raw.split()) <= 8
+
+
+def is_side_question(turn_text: str, last_key: Optional[str]) -> bool:
+    """A question that does not answer the pending step must not fill that step."""
+    if not last_key or not customer_asked_question(turn_text):
+        return False
+    return not answers_pending_step(last_key, turn_text)
+
+
 def next_qualification_question(
     role: str,
     collected: Optional[dict],
@@ -718,6 +761,7 @@ def qualification_turn(
     """
     session["previous_asked_field"] = session.get("last_asked_field")
     asked_before = session.get("previous_asked_field")
+    side_question = is_side_question(turn_text, asked_before or session.get("qualification_last_key"))
     short_reply = bool(turn_text) and "?" not in str(turn_text) and len(str(turn_text).split()) <= 6
     if short_reply and (
         asked_before in {"agency", "agency_card"}
@@ -793,13 +837,15 @@ def qualification_turn(
     filler = low_turn in {
         "sure", "ok", "okay", "yes", "ya", "yup", "no", "thanks", "thank you",
     }
+    if side_question:
+        collected.pop("qualification_skip_once", None)
     key, question = next_qualification_question(
         role,
         collected,
         language,
-        last_key=last_key,
-        advance=bool(session.get("qualification_active")) and not filler,
-        answer="" if filler else (turn_text or ""),
+        last_key=None if side_question else last_key,
+        advance=bool(session.get("qualification_active")) and not filler and not side_question,
+        answer="" if filler or side_question else (turn_text or ""),
     )
     if not question:
         session["qualification_active"] = False

@@ -97,7 +97,7 @@ class Round27Tests(unittest.TestCase):
         )
         reply = report["turns"][2].get("reply") or ""
         self.assertIn("school", reply.lower(), reply)
-        self.assertIn("nationality", reply.lower(), reply)
+        self.assertIn("personal name", reply.lower(), reply)
         self.assertEqual(reply.count("?") + reply.count("？"), 1, reply)
         self.assertNotIn("budget", reply.lower())
 
@@ -112,7 +112,7 @@ class Round27Tests(unittest.TestCase):
         )
         canned_reply = canned["turns"][2].get("reply") or ""
         self.assertIn("Good question", canned_reply)
-        self.assertIn("nationality", canned_reply.lower(), canned_reply)
+        self.assertIn("personal name", canned_reply.lower(), canned_reply)
         self.assertNotIn("budget", canned_reply.lower())
 
     def test_card_turns_reask_a_pending_question_only_once(self):
